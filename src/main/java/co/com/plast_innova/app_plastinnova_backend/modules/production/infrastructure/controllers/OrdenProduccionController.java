@@ -84,8 +84,8 @@ public class OrdenProduccionController {
     }
 
     @Operation(summary = "Líneas pendientes para crear órdenes",
-            description = "Líneas de pedidos abiertos con piezas por producir (sin lo comprometido ni lo entregado) y "
-                    + "sin orden. Las que no se pueden incluir traen el motivo. El texto filtra por pedido, cliente o "
+            description = "Líneas de pedidos en estado Solicitado con piezas por producir (sin lo comprometido ni lo "
+                    + "entregado) y sin orden. Las que no se pueden incluir traen el motivo. El texto filtra por pedido, cliente o "
                     + "producto.")
     @GetMapping("/lineas-pendientes")
     @PreAuthorize("hasAuthority('produccion:gestionar')")

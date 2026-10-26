@@ -276,6 +276,15 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
         pedidoService.transicionarEstadoDetalle(l1, new CambioEstadoDetalleRequestDTO(estado("RESINA"), 5, null), USUARIO);
         assertEquals("RESINA", codigoEstadoLinea(l1));
 
+        // Solo entran los pedidos en Solicitado: uno recién creado ni aparece en las pendientes ni se puede incluir
+        long creado = linea(pedido("IT-P9", "CREADO"), 1, "IT-PT1", 3);
+        assertTrue(ordenService.lineasPendientes("IT-P9", PageRequest.of(0, 10)).isEmpty());
+        BusinessRuleException noSolicitado = assertThrows(BusinessRuleException.class, () -> ordenService.crear(
+                new OrdenProduccionRequestDTO(null, null, List.of(new ProductoOrdenRequestDTO("IT-PT1", 3, null,
+                        List.of(new VinculoLineaRequestDTO(creado, 3))))), USUARIO));
+        assertTrue(noSolicitado.getMessage().contains("solo entran a producción los pedidos en estado SOLICITADO"),
+                noSolicitado.getMessage());
+
         // Una línea que avanzó por su cuenta ya no entra en una orden
         BusinessRuleException avanzada = assertThrows(BusinessRuleException.class, () -> ordenService.crear(
                 new OrdenProduccionRequestDTO(null, null, List.of(new ProductoOrdenRequestDTO("IT-PT1", 5, null,
@@ -312,11 +321,16 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
                 .map(ExistenciaDTO::cantidad).findFirst().orElse(BigDecimal.ZERO);
     }
 
+    /** Pedido en Solicitado: el estado que entra a producción. */
     private long pedido(String numero) {
+        return pedido(numero, "SOLICITADO");
+    }
+
+    private long pedido(String numero, String estado) {
         jdbc.update("""
                 INSERT INTO Pedido (filemaker_id, numero_pedido, cliente_id, estado_actual_id, fecha_creacion_fm)
                 SELECT ?, ?, c.id, e.id, SYSUTCDATETIME() FROM Cliente c, Estado_Pedido e
-                WHERE c.filemaker_id = 'IT Cliente' AND e.codigo = 'CREADO'""", numero, numero);
+                WHERE c.filemaker_id = 'IT Cliente' AND e.codigo = ?""", numero, numero, estado);
         return jdbc.queryForObject("SELECT id FROM Pedido WHERE filemaker_id = ?", Long.class, numero);
     }
 

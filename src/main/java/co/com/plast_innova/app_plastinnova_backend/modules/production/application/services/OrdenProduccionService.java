@@ -139,7 +139,8 @@ public class OrdenProduccionService {
     }
 
     /**
-     * Líneas de pedidos abiertos con piezas por producir y sin orden: de donde se crea una orden. Las que no se pueden
+     * Líneas de pedidos abiertos en el estado que entra a producción (Solicitado), con piezas por producir y sin orden:
+     * de donde se crea una orden. Las que no se pueden
      * incluir llevan el motivo (el producto no está en el maestro de ítems o la línea ya avanzó por su cuenta).
      */
     @Transactional(readOnly = true)
@@ -147,7 +148,8 @@ public class OrdenProduccionService {
         EstadoDetalle recepcion = rutas.recepcion();
         Map<String, Optional<Item>> items = new HashMap<>();
         Map<Integer, EstadoDetalle> primeros = new HashMap<>();
-        return detalleRepository.pendientesSinOrden(texto == null ? "" : texto.strip(), pageable).map(d -> {
+        return detalleRepository.pendientesSinOrden(texto == null ? "" : texto.strip(),
+                seguimiento.estadoPedidoParaOrden(), pageable).map(d -> {
             String sku = SeguimientoLineas.sku(d);
             Optional<Item> item = sku == null ? Optional.empty() : items.computeIfAbsent(sku, itemRepository::findByCodigo);
             String motivo = null;

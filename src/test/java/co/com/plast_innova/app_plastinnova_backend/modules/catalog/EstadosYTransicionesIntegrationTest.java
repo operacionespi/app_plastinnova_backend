@@ -65,25 +65,25 @@ class EstadosYTransicionesIntegrationTest extends PruebaIntegracion {
         // Salto no configurado: CREADO → FACTURADO
         BusinessRuleException salto = assertThrows(BusinessRuleException.class, () ->
                 pedidoService.transicionarEstadoPedido(pedidoId, new CambioEstadoPedidoRequestDTO(estadoPedido("FACTURADO"), null), ADMIN));
-        assertEquals("No se permite pasar de Creado a Facturado; los estados permitidos son: En alistamiento.", salto.getMessage());
+        assertEquals("No se permite pasar de Creado a Facturado; los estados permitidos son: Solicitado.", salto.getMessage());
 
-        for (String codigo : List.of("EN_ALISTAMIENTO", "EN_DESPACHOS", "PARA_DESPACHAR")) {
+        for (String codigo : List.of("SOLICITADO", "EN_ALISTAMIENTO", "EN_DESPACHOS", "PARA_DESPACHAR")) {
             pedidoService.transicionarEstadoPedido(pedidoId, new CambioEstadoPedidoRequestDTO(estadoPedido(codigo), null), ADMIN);
             assertNull(texto("SELECT CONVERT(VARCHAR(30), fecha_cierre, 126) FROM Pedido WHERE id = " + pedidoId));
         }
         pedidoService.transicionarEstadoPedido(pedidoId, new CambioEstadoPedidoRequestDTO(estadoPedido("FACTURADO"), "Factura 123"), ADMIN);
         assertNotNull(texto("SELECT CONVERT(VARCHAR(30), fecha_cierre, 126) FROM Pedido WHERE id = " + pedidoId));
-        assertEquals(4L, numero("SELECT version FROM Pedido WHERE id = " + pedidoId)); // un incremento por cambio (@Version)
+        assertEquals(5L, numero("SELECT version FROM Pedido WHERE id = " + pedidoId)); // un incremento por cambio (@Version)
 
         List<HistorialEstadoResponseDTO> historial = pedidoService.obtenerHistorialPedido(pedidoId);
-        assertEquals(4, historial.size());
+        assertEquals(5, historial.size());
         HistorialEstadoResponseDTO ultimo = historial.getFirst();
         assertEquals("FACTURADO", ultimo.estado().codigo());
         assertEquals("PARA_DESPACHAR", ultimo.estadoAnterior().codigo());
         assertEquals(OrigenCambio.USUARIO, ultimo.origen());
         assertEquals(ADMIN, ultimo.usuarioEmail());
         assertEquals("Factura 123", ultimo.observaciones());
-        assertEquals("EN_ALISTAMIENTO", historial.getLast().estado().codigo());
+        assertEquals("SOLICITADO", historial.getLast().estado().codigo());
 
         // Línea: la cantidad no puede superar la solicitada
         int solicitado = estadoDetalle("SOLICITADO");

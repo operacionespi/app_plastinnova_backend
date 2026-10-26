@@ -668,9 +668,9 @@ class ApiSeguridadIntegrationTest extends PruebaIntegracion {
     void cambiarElEstadoDelPedidoRegistraElUsuarioDelToken() throws Exception {
         mvc.perform(conToken(put("/api/v1/pedidos/{id}/estado", pedidoId), ADMIN)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"nuevoEstadoId\": %d, \"observaciones\": \"Inicio\"}".formatted(estadoPedido("EN_ALISTAMIENTO"))))
+                        .content("{\"nuevoEstadoId\": %d, \"observaciones\": \"Inicio\"}".formatted(estadoPedido("SOLICITADO"))))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.estadoActual.codigo").value("EN_ALISTAMIENTO"));
+                .andExpect(jsonPath("$.estadoActual.codigo").value("SOLICITADO"));
 
         mvc.perform(conToken(get("/api/v1/pedidos/{id}/historial", pedidoId), ADMIN))
                 .andExpect(status().isOk())
@@ -688,7 +688,7 @@ class ApiSeguridadIntegrationTest extends PruebaIntegracion {
                         .content("{\"nuevoEstadoId\": %d}".formatted(estadoPedido("FACTURADO"))))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.detail").value(
-                        "No se permite pasar de Creado a Facturado; los estados permitidos son: En alistamiento."));
+                        "No se permite pasar de Creado a Facturado; los estados permitidos son: Solicitado."));
 
         // 409: cantidad mayor a la solicitada
         mvc.perform(conToken(put("/api/v1/pedidos/detalles/{id}/estado", detalleId), ADMIN)

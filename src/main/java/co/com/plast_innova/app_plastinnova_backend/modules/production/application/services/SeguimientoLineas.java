@@ -14,7 +14,7 @@ import co.com.plast_innova.app_plastinnova_backend.modules.production.domain.Ord
 import co.com.plast_innova.app_plastinnova_backend.modules.production.domain.OrdenProduccionLinea;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.domain.OrdenProduccionProducto;
 import co.com.plast_innova.app_plastinnova_backend.shared.domain.FechaUtc;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
@@ -30,7 +30,6 @@ import java.util.List;
  * compromete para las líneas en el mismo orden.
  */
 @Component
-@RequiredArgsConstructor
 class SeguimientoLineas {
 
     private static final Comparator<OrdenProduccionLinea> PRIORIDAD = Comparator
@@ -41,6 +40,21 @@ class SeguimientoLineas {
     private final AvanceLineas avanceLineas;
     private final ReservaInventarioService reservas;
     private final ReservaInventarioRepository reservaRepository;
+    /** Código del estado de pedido cuyas líneas pueden entrar a una orden. */
+    private final String estadoPedidoParaOrden;
+
+    SeguimientoLineas(AvanceLineas avanceLineas, ReservaInventarioService reservas,
+                      ReservaInventarioRepository reservaRepository,
+                      @Value("${app.produccion.estado-pedido-para-orden}") String estadoPedidoParaOrden) {
+        this.avanceLineas = avanceLineas;
+        this.reservas = reservas;
+        this.reservaRepository = reservaRepository;
+        this.estadoPedidoParaOrden = estadoPedidoParaOrden;
+    }
+
+    String estadoPedidoParaOrden() {
+        return estadoPedidoParaOrden;
+    }
 
     /**
      * Lleva cada línea activa del producto a la etapa donde están sus piezas. Las que ya no pueden seguirlo (se
@@ -124,13 +138,18 @@ class SeguimientoLineas {
     }
 
     /**
-     * Por qué la línea no puede seguir al producto (null si puede): otro ítem, o ya avanzó por su cuenta más allá del
-     * primer proceso de la ruta. Las que están en el almacén con piezas por producir sí pueden.
+     * Por qué la línea no puede seguir al producto (null si puede): su pedido no está en el estado que entra a
+     * producción, otro ítem, o ya avanzó por su cuenta más allá del primer proceso de la ruta. Las que están en el
+     * almacén con piezas por producir sí pueden.
      */
     String motivoNoVinculable(OrdenProduccionProducto producto, PedidoDetalle detalle, EstadoDetalle recepcion) {
         String fuera = motivoFueraDeOrden(detalle);
         if (fuera != null) {
             return fuera;
+        }
+        String pedido = motivoPedidoNoSolicitado(detalle.getPedido());
+        if (pedido != null) {
+            return pedido;
         }
         String sku = sku(detalle);
         if (sku == null || !sku.equalsIgnoreCase(producto.getItem().getCodigo().strip())) {
@@ -143,6 +162,15 @@ class SeguimientoLineas {
                     + "han pasado de " + primero.getNombre() + ".";
         }
         return null;
+    }
+
+    /** Solo los pedidos en el estado configurado entran a producción (null si el pedido puede). */
+    String motivoPedidoNoSolicitado(Pedido pedido) {
+        if (estadoPedidoParaOrden.equalsIgnoreCase(pedido.getEstadoActual().getCodigo())) {
+            return null;
+        }
+        return "El pedido " + pedido.getNumeroPedido() + " está en " + pedido.getEstadoActual().getNombre()
+                + ": solo entran a producción los pedidos en estado " + estadoPedidoParaOrden + ".";
     }
 
     /** La línea ya no puede seguir a una orden: se eliminó, no sale, terminó o su pedido se cerró. */
