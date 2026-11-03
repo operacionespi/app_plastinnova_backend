@@ -1,5 +1,6 @@
 package co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
@@ -15,9 +16,9 @@ public record RutaProduccionRequestDTO(
         @Size(max = 255, message = "La descripción no puede exceder los 255 caracteres")
         String descripcion,
 
-        /** Procesos en el orden en que se recorren (sin la etapa de almacén, que siempre va al final). */
+        /** Procesos en el orden en que se recorren, con su fábrica (sin la etapa de almacén, que siempre va al final). */
         @NotEmpty(message = "La ruta debe tener al menos un proceso")
-        List<@NotNull Integer> etapaIds,
+        List<@NotNull @Valid PasoRutaRequestDTO> pasos,
 
         Boolean activa
 ) {}

@@ -3,6 +3,7 @@ package co.com.plast_innova.app_plastinnova_backend.modules.material.application
 import co.com.plast_innova.app_plastinnova_backend.modules.material.application.dto.CargaListaMaterialesDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.material.application.services.ListaMaterialesService.ListaMaterialesCargada;
 import co.com.plast_innova.app_plastinnova_backend.modules.material.domain.CargaListaMateriales;
+import co.com.plast_innova.app_plastinnova_backend.modules.material.domain.TipoBodega;
 import co.com.plast_innova.app_plastinnova_backend.modules.material.domain.TipoItem;
 import co.com.plast_innova.app_plastinnova_backend.modules.material.repositories.CargaListaMaterialesRepository;
 import co.com.plast_innova.app_plastinnova_backend.shared.csv.LectorCsv;
@@ -295,10 +296,13 @@ public class CargaListaMaterialesService {
                 CREATE TABLE #Bodega_Carga (
                     codigo NVARCHAR(20) COLLATE DATABASE_DEFAULT PRIMARY KEY,
                     descripcion NVARCHAR(100) COLLATE DATABASE_DEFAULT NOT NULL,
-                    descripcion_corta NVARCHAR(50) COLLATE DATABASE_DEFAULT NULL)""");
+                    descripcion_corta NVARCHAR(50) COLLATE DATABASE_DEFAULT NULL,
+                    tipo NVARCHAR(20) COLLATE DATABASE_DEFAULT NOT NULL)""");
         List<Object[]> filas = new ArrayList<>();
-        bodegas.forEach(b -> filas.add(new Object[]{b.codigo(), b.descripcion(), b.descripcionCorta()}));
-        insertar("#Bodega_Carga (codigo, descripcion, descripcion_corta)", 3, filas);
+        // El tipo solo se usa para las bodegas nuevas: el de las existentes lo administra la app
+        bodegas.forEach(b -> filas.add(new Object[]{b.codigo(), b.descripcion(), b.descripcionCorta(),
+                TipoBodega.porCodigo(b.codigo()).name()}));
+        insertar("#Bodega_Carga (codigo, descripcion, descripcion_corta, tipo)", 4, filas);
         jdbc.update("""
                 MERGE Bodega AS t USING #Bodega_Carga AS s ON t.codigo = s.codigo
                 WHEN MATCHED AND EXISTS (SELECT t.codigo, t.descripcion, t.descripcion_corta
@@ -306,7 +310,8 @@ public class CargaListaMaterialesService {
                     UPDATE SET codigo = s.codigo, descripcion = s.descripcion, descripcion_corta = s.descripcion_corta,
                                fecha_actualizacion = SYSUTCDATETIME()
                 WHEN NOT MATCHED BY TARGET THEN
-                    INSERT (codigo, descripcion, descripcion_corta) VALUES (s.codigo, s.descripcion, s.descripcion_corta);""");
+                    INSERT (codigo, descripcion, descripcion_corta, tipo)
+                    VALUES (s.codigo, s.descripcion, s.descripcion_corta, s.tipo);""");
         jdbc.execute("DROP TABLE #Bodega_Carga");
     }
 

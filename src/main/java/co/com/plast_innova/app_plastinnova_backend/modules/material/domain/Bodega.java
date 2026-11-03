@@ -3,6 +3,8 @@ package co.com.plast_innova.app_plastinnova_backend.modules.material.domain;
 import co.com.plast_innova.app_plastinnova_backend.shared.domain.EntidadAuditable;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
@@ -12,7 +14,10 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
-/** Bodega del ERP. Se escribe solo desde la carga de CSV (ver CargaListaMaterialesService). */
+/**
+ * Bodega del ERP. Código y descripciones se escriben solo desde la carga de CSV (ver CargaListaMaterialesService); el
+ * tipo se administra en la app.
+ */
 @Entity
 @Table(name = "Bodega")
 @Getter
@@ -34,4 +39,8 @@ public class Bodega extends EntidadAuditable {
 
     @Column(name = "descripcion_corta", length = 50)
     private String descripcionCorta;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "tipo", nullable = false, length = 20)
+    private TipoBodega tipo = TipoBodega.OTRO;
 }

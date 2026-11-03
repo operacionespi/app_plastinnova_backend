@@ -226,7 +226,16 @@ class ApiSeguridadIntegrationTest extends PruebaIntegracion {
         mvc.perform(conToken(get("/api/v1/rutas-produccion"), GERENTE))
                 .andExpect(status().isOk());
         mvc.perform(conToken(post("/api/v1/rutas-produccion"), GERENTE)
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"nombre\": \"X\", \"etapaIds\": [1]}"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nombre\": \"X\", \"pasos\": [{\"etapaId\": 1, \"fabricaId\": 1}]}"))
+                .andExpect(status().isForbidden());
+        mvc.perform(conToken(get("/api/v1/fabricas"), GERENTE))
+                .andExpect(status().isOk());
+        mvc.perform(conToken(put("/api/v1/fabricas/{id}/procesos", 1), GERENTE)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"etapaIds\": [1]}"))
+                .andExpect(status().isForbidden());
+        mvc.perform(conToken(put("/api/v1/fabricas/{id}/tipo", 1), GERENTE)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"tipo\": \"FABRICA\"}"))
                 .andExpect(status().isForbidden());
         mvc.perform(conToken(post("/api/v1/ordenes-produccion"), GERENTE)
                         .contentType(MediaType.APPLICATION_JSON).content("{\"productos\": [{\"itemCodigo\": \"X\", \"cantidad\": 1}]}"))

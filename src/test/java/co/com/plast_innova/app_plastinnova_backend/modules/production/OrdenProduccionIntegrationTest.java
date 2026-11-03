@@ -22,10 +22,13 @@ import co.com.plast_innova.app_plastinnova_backend.modules.production.applicatio
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.OrdenProduccionRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.ProductoOrdenDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.ProductoOrdenRequestDTO;
+import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.PasoRutaRequestDTO;
+import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.ProcesosFabricaRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.RutaProduccionRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.VinculoLineaRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.services.EntregaProcesoService;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.services.OrdenProduccionService;
+import co.com.plast_innova.app_plastinnova_backend.modules.production.application.services.FabricaService;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.services.RutaProduccionService;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.domain.EstadoOrdenProduccion;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.domain.TipoEntregaProceso;
@@ -61,6 +64,7 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
             f150_id,f150_descripcion,f150_descripcion_corta
             1A001,Almacen PT,AlmacenPT
             1A013,Almacen de resina,Almacen13
+            1F001,Fabrica IT,Fabrica1
             """;
     private static final String ITEMS = """
             f120_id,f120_referencia,f120_descripcion,f120_id_tipo_inv_serv,f120_id_unidad_inventario
@@ -83,6 +87,7 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
     @Autowired private OrdenProduccionService ordenService;
     @Autowired private EntregaProcesoService entregaService;
     @Autowired private RutaProduccionService rutaService;
+    @Autowired private FabricaService fabricaService;
     @Autowired private PedidoService pedidoService;
     @Autowired private JdbcTemplate jdbc;
 
@@ -106,7 +111,7 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
     void limpiar() {
         for (String tabla : List.of("Reserva_Inventario", "Movimiento_Inventario", "Remision_Linea", "Remision",
                 "Entrega_Proceso", "Historial_Orden_Produccion", "Orden_Produccion_Linea", "Orden_Produccion_Etapa",
-                "Orden_Produccion_Producto", "Orden_Produccion", "Item_Ruta", "Ruta_Produccion_Etapa",
+                "Orden_Produccion_Producto", "Orden_Produccion", "Item_Ruta", "Ruta_Produccion_Etapa", "Fabrica_Proceso",
                 "Ruta_Produccion", "Historial_Estado_Detalle",
                 "Historial_Estado_Pedido", "Pedido_Detalle", "Pedido", "Cliente", "Producto", "Existencia", "Slot",
                 "Lista_Material", "Item", "Bodega", "Carga_Lista_Materiales")) {
@@ -119,8 +124,11 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
         mover("LAM/IT", a1, "20");
         mover("RESINA-IT", r1, "2");
         mover("IT-PT1", a1, "1");
+        int f1 = bodega("1F001");
+        fabricaService.asignarProcesos(f1, new ProcesosFabricaRequestDTO(
+                List.of(estado("SOLICITADO"), estado("EN_ENSAMBLE"), estado("CALIDAD"))));
         rutaService.asignar(rutaService.crear(new RutaProduccionRequestDTO("Sin resina", null,
-                List.of(estado("SOLICITADO"), estado("EN_ENSAMBLE"), estado("CALIDAD")), null)).id(),
+                List.of(paso("SOLICITADO", f1), paso("EN_ENSAMBLE", f1), paso("CALIDAD", f1)), null)).id(),
                 new AsignacionItemsRequestDTO(List.of("IT-PT2")));
         long p1 = pedido("IT-P1");
         long l1 = linea(p1, 1, "IT-PT1", 6);
@@ -293,7 +301,11 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
 
         // Las rutas solo llevan procesos: la etapa de almacén va sola al final
         assertThrows(BusinessRuleException.class, () -> rutaService.crear(new RutaProduccionRequestDTO("Mala", null,
-                List.of(estado("EN_ENSAMBLE"), estado("ALMACEN1")), null)));
+                List.of(paso("EN_ENSAMBLE", bodega("1F001")), paso("ALMACEN1", bodega("1F001"))), null)));
+    }
+
+    private PasoRutaRequestDTO paso(String etapa, int fabrica) {
+        return new PasoRutaRequestDTO(estado(etapa), fabrica, null);
     }
 
     private OrdenProduccionDTO entregar(long ordenId, long productoId, String origen, String destino, int cantidad,
