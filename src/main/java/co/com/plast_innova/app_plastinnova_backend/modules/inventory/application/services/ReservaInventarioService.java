@@ -16,6 +16,7 @@ import co.com.plast_innova.app_plastinnova_backend.modules.material.domain.Item;
 import co.com.plast_innova.app_plastinnova_backend.modules.material.repositories.ItemRepository;
 import co.com.plast_innova.app_plastinnova_backend.modules.order.domain.Pedido;
 import co.com.plast_innova.app_plastinnova_backend.modules.order.domain.PedidoDetalle;
+import co.com.plast_innova.app_plastinnova_backend.modules.order.domain.TipoAlistamiento;
 import co.com.plast_innova.app_plastinnova_backend.modules.order.repositories.PedidoDetalleRepository;
 import co.com.plast_innova.app_plastinnova_backend.modules.order.repositories.PedidoRepository;
 import co.com.plast_innova.app_plastinnova_backend.shared.domain.Decimales;
@@ -32,15 +33,18 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 /**
- * Producto terminado comprometido por los pedidos en la bodega de producto terminado. Se reserva por bodega (no por
- * slot) y por línea, nunca más de lo solicitado ni más de lo libre: la existencia menos lo que tienen los demás
- * pedidos. Cada operación bloquea el ítem, así que dos pedidos no comprometen las mismas unidades.
+ * Producto terminado comprometido por los pedidos. Cada línea tiene a lo sumo una reserva, en una sola bodega: por
+ * defecto la de producto terminado de su tipo de alistamiento (1P004 nacional, 1P003 internacional), o la que elija el
+ * usuario. Se reserva por bodega (no por slot), nunca más de lo solicitado ni más de lo libre: la existencia menos lo
+ * que tienen los demás pedidos y las órdenes. Cada operación bloquea el ítem, así que dos pedidos no comprometen las
+ * mismas unidades. Para usar producto de otra bodega se traslada primero a la de la reserva.
  *
  * <p>Ciclo de una reserva: la crea un usuario (Comprometer), la producción de la línea al llegar a la bodega
  * (recibirProduccion) o la de su orden de producción (comprometerProduccion); se convierte en salida de inventario
@@ -63,25 +67,28 @@ public class ReservaInventarioService {
     @Transactional(readOnly = true)
     public ReservasPedidoDTO reservasPedido(Long pedidoId) {
         Pedido pedido = pedido(pedidoId);
-        Bodega bodega = almacen.obtener();
         Map<Long, ReservaInventario> reservas = new HashMap<>();
         reservaRepository.findByPedidoDetallePedidoId(pedidoId).forEach(r -> reservas.put(r.getPedidoDetalle().getId(), r));
-        Map<Integer, Disponibilidad> disponibilidad = new HashMap<>();
+        Map<String, Disponibilidad> disponibilidad = new HashMap<>();
+        Map<TipoAlistamiento, Bodega> porDefecto = new EnumMap<>(TipoAlistamiento.class);
         List<PedidoDetalle> detalles = lineas(pedidoId);
 
         List<ReservaLineaDTO> lineas = detalles.stream().map(d -> {
             Optional<Item> item = item(d);
-            BigDecimal reservada = Optional.ofNullable(reservas.get(d.getId()))
-                    .map(ReservaInventario::getCantidad).orElse(BigDecimal.ZERO);
-            Disponibilidad disp = item.map(i -> disponibilidad.computeIfAbsent(i.getId(), id -> new Disponibilidad(
-                    existenciaRepository.totalEnBodega(id, bodega.getId()),
-                    reservaRepository.totalReservado(id, bodega.getId(), null)))).orElse(Disponibilidad.NINGUNA);
+            ReservaInventario reserva = reservas.get(d.getId());
+            BigDecimal reservada = reserva == null ? BigDecimal.ZERO : reserva.getCantidad();
+            Bodega bodega = reserva != null ? reserva.getBodega() : porDefecto.computeIfAbsent(tipo(d), almacen::obtener);
+            Disponibilidad disp = item.map(i -> disponibilidad.computeIfAbsent(i.getId() + "@" + bodega.getId(),
+                    k -> new Disponibilidad(existenciaRepository.totalEnBodega(i.getId(), bodega.getId()),
+                            reservaRepository.totalReservado(i.getId(), bodega.getId(), null))))
+                    .orElse(Disponibilidad.NINGUNA);
             String motivo = motivoNoReservable(pedido, d, item.isPresent());
             BigDecimal maximo = motivo != null ? reservada
                     : BigDecimal.valueOf(d.cantidadPorEntregar()).min(reservada.add(disp.libre()));
             return new ReservaLineaDTO(d.getId(), d.getPosicion(), sku(d), item.map(Item::getCodigo).orElse(null),
                     item.map(Item::getDescripcion).orElse(d.getProducto().getNombre()),
-                    item.map(Item::getUnidad).orElse(null), d.getEstadoActual().getNombre(), d.getCantidadSolicitada(),
+                    item.map(Item::getUnidad).orElse(null), bodega.getCodigo(), d.getEstadoActual().getNombre(),
+                    d.getCantidadSolicitada(),
                     d.getCantidadEntregada(), Decimales.paraMostrar(reservada), Decimales.paraMostrar(disp.existencia()),
                     Decimales.paraMostrar(disp.libre()), Decimales.paraMostrar(maximo.max(reservada)), motivo == null,
                     motivo);
@@ -93,8 +100,8 @@ public class ReservaInventarioService {
                 pendientes.add(lineas.get(i));
             }
         }
-        return new ReservasPedidoDTO(pedido.getId(), pedido.getNumeroPedido(), bodega.getCodigo(), estado(pendientes),
-                lineas);
+        return new ReservasPedidoDTO(pedido.getId(), pedido.getNumeroPedido(), almacen.codigo(TipoAlistamiento.NACIONAL),
+                almacen.codigo(TipoAlistamiento.INTERNACIONAL), estado(pendientes), lineas);
     }
 
     @Transactional(readOnly = true)
@@ -102,9 +109,13 @@ public class ReservaInventarioService {
         return reservaRepository.buscar(texto == null ? "" : texto.strip(), pageable).map(ReservaDTO::de);
     }
 
-    /** Deja comprometida para la línea la cantidad indicada (0 la libera). */
+    /**
+     * Deja comprometida para la línea la cantidad indicada (0 la libera), en la bodega indicada; sin bodega, en la de
+     * su reserva actual o la de producto terminado de su tipo. Cambiar de bodega mueve toda la reserva.
+     */
     @Transactional
-    public ReservasPedidoDTO reservar(Long pedidoId, Long detalleId, BigDecimal cantidad, String usuario) {
+    public ReservasPedidoDTO reservar(Long pedidoId, Long detalleId, BigDecimal cantidad, String codigoBodega,
+                                      String usuario) {
         Pedido pedido = pedido(pedidoId);
         PedidoDetalle detalle = pedidoDetalleRepository.findById(detalleId)
                 .filter(d -> d.getPedido().getId().equals(pedidoId))
@@ -128,7 +139,8 @@ public class ReservaInventarioService {
             throw new BusinessRuleException("No se pueden comprometer " + Decimales.paraMostrar(cantidad)
                     + ": a la línea le faltan " + detalle.cantidadPorEntregar() + " por entregar.");
         }
-        Bodega bodega = almacen.obtener();
+        Bodega bodega = codigoBodega != null && !codigoBodega.isBlank() ? almacen.porCodigo(codigoBodega)
+                : actual.map(ReservaInventario::getBodega).orElseGet(() -> almacen.deLinea(detalle));
         Item bloqueado = itemRepository.bloquear(item.get().getId()).orElseThrow();
         BigDecimal libre = libreSinLinea(bloqueado, bodega, detalleId);
         if (cantidad.compareTo(libre) > 0) {
@@ -140,16 +152,19 @@ public class ReservaInventarioService {
     }
 
     /**
-     * Compromete para cada línea pendiente lo que alcance de lo libre, hasta lo solicitado, en el orden de las líneas.
-     * Nunca reduce una reserva que ya existe.
+     * Compromete para cada línea pendiente lo que alcance de lo libre en su bodega, hasta lo solicitado. Nunca reduce
+     * una reserva que ya existe.
      */
     @Transactional
     public ReservasPedidoDTO comprometer(Long pedidoId, String usuario) {
         Pedido pedido = pedido(pedidoId);
-        Bodega bodega = almacen.obtener();
         Map<Long, ReservaInventario> reservas = new HashMap<>();
         reservaRepository.findByPedidoDetallePedidoId(pedidoId).forEach(r -> reservas.put(r.getPedidoDetalle().getId(), r));
-        for (PedidoDetalle d : lineas(pedidoId)) {
+        // Ítems en orden de id (igual que las remisiones y las órdenes): dos operaciones no se bloquean en cruz
+        List<PedidoDetalle> ordenadas = lineas(pedidoId).stream()
+                .sorted(Comparator.comparing((PedidoDetalle d) -> item(d).map(Item::getId).orElse(0)))
+                .toList();
+        for (PedidoDetalle d : ordenadas) {
             Optional<Item> item = item(d);
             if (motivoNoReservable(pedido, d, item.isPresent()) != null) {
                 continue;
@@ -157,6 +172,7 @@ public class ReservaInventarioService {
             Item bloqueado = itemRepository.bloquear(item.get().getId()).orElseThrow();
             ReservaInventario actual = reservas.get(d.getId());
             BigDecimal reservada = actual == null ? BigDecimal.ZERO : actual.getCantidad();
+            Bodega bodega = actual != null ? actual.getBodega() : almacen.deLinea(d);
             BigDecimal objetivo = BigDecimal.valueOf(d.cantidadPorEntregar())
                     .min(libreSinLinea(bloqueado, bodega, d.getId()));
             if (objetivo.compareTo(reservada) > 0) {
@@ -204,7 +220,8 @@ public class ReservaInventarioService {
     }
 
     /**
-     * Remisión: salen de la bodega las piezas entregadas, primero de lo comprometido para la línea y luego de lo libre
+     * Remisión: salen de la bodega de la reserva de la línea (o, sin reserva, de la de producto terminado de su tipo)
+     * las piezas entregadas, primero de lo comprometido para la línea y luego de lo libre
      * (sin tocar lo de otros pedidos). Quien llama suma lo entregado a la línea después. Si el producto no está en el
      * maestro de ítems no se mueve inventario.
      *
@@ -218,9 +235,9 @@ public class ReservaInventarioService {
                     remision.getNumero(), sku(detalle), detalle.getPosicion());
             return;
         }
-        Bodega bodega = almacen.obtener();
         Item item = itemRepository.bloquear(encontrado.get().getId()).orElseThrow();
         Optional<ReservaInventario> reserva = reservaRepository.findByPedidoDetalleId(detalle.getId());
+        Bodega bodega = reserva.map(ReservaInventario::getBodega).orElseGet(() -> almacen.deLinea(detalle));
         BigDecimal reservada = reserva.map(ReservaInventario::getCantidad).orElse(BigDecimal.ZERO);
         BigDecimal libre = inventarioService.libre(item.getId(), bodega.getId()).max(BigDecimal.ZERO);
         BigDecimal piezas = BigDecimal.valueOf(cantidad);
@@ -247,7 +264,8 @@ public class ReservaInventarioService {
 
     /**
      * Se anuló una remisión: lo que salió para la línea vuelve a los mismos slots (o al de recepción si alguno se
-     * desactivó) y queda comprometido otra vez para ella. Quien llama ya descontó lo entregado de la línea.
+     * desactivó) y queda comprometido otra vez para ella, salvo que su reserva esté ahora en otra bodega. Quien llama
+     * ya descontó lo entregado de la línea.
      */
     @Transactional
     public void devolverEntrega(PedidoDetalle detalle, Remision remision, List<MovimientoInventario> salidas,
@@ -255,7 +273,6 @@ public class ReservaInventarioService {
         if (salidas.isEmpty()) {
             return;
         }
-        Bodega bodega = almacen.obtener();
         Item item = itemRepository.bloquear(salidas.getFirst().getItem().getId()).orElseThrow();
         BigDecimal devuelto = BigDecimal.ZERO;
         ReferenciaMovimiento referencia = ReferenciaMovimiento.deRemision(remision, detalle);
@@ -266,19 +283,17 @@ public class ReservaInventarioService {
             inventarioService.entrada(item, slot, salida.getCantidad(), referencia, "Anulación de remisión", usuario);
             devuelto = devuelto.add(salida.getCantidad());
         }
-        if (bodega.getId().equals(salidas.getFirst().getSlotOrigen().getBodega().getId())) {
-            aumentarReserva(detalle, item, bodega, devuelto, usuario);
-        }
+        aumentarReserva(detalle, item, salidas.getFirst().getSlotOrigen().getBodega(), devuelto, usuario);
     }
 
     /**
-     * Una orden de producción entregó a la bodega de producto terminado piezas para la línea: quedan comprometidas
-     * para ella (hasta lo que le falta por entregar). La entrada al inventario la registra la orden.
+     * Una orden de producción entregó a la bodega piezas para la línea: quedan comprometidas para ella (hasta lo que
+     * le falta por entregar). La entrada al inventario la registra la orden.
      */
     @Transactional
-    public void comprometerProduccion(PedidoDetalle detalle, Item item, int piezas, String usuario) {
+    public void comprometerProduccion(PedidoDetalle detalle, Item item, Bodega bodega, int piezas, String usuario) {
         if (piezas > 0) {
-            aumentarReserva(detalle, item, almacen.obtener(), BigDecimal.valueOf(piezas), usuario);
+            aumentarReserva(detalle, item, bodega, BigDecimal.valueOf(piezas), usuario);
         }
     }
 
@@ -293,8 +308,8 @@ public class ReservaInventarioService {
     }
 
     /**
-     * La línea llegó a la etapa de almacén con las piezas producidas: entran al slot de recepción de la bodega de
-     * producto terminado y quedan comprometidas para la línea (hasta lo solicitado). Si el producto no está en el
+     * La línea llegó a la etapa de almacén con las piezas producidas: entran al slot de recepción de la bodega de su
+     * reserva (o la de producto terminado de su tipo) y quedan comprometidas para la línea (hasta lo solicitado). Si el producto no está en el
      * maestro de ítems no se mueve nada.
      */
     @Transactional
@@ -308,7 +323,7 @@ public class ReservaInventarioService {
                     detalle.getId(), detalle.getPedido().getNumeroPedido(), sku(detalle));
             return;
         }
-        Bodega bodega = almacen.obtener();
+        Bodega bodega = bodegaDeLinea(detalle);
         Item item = itemRepository.bloquear(encontrado.get().getId()).orElseThrow();
         BigDecimal cantidad = BigDecimal.valueOf(piezas);
         inventarioService.entrada(item, almacen.slotRecepcion(bodega), cantidad, ReferenciaMovimiento.deLinea(detalle),
@@ -331,7 +346,7 @@ public class ReservaInventarioService {
         if (nueva == anterior || encontrado.isEmpty()) {
             return;
         }
-        Bodega bodega = almacen.obtener();
+        Bodega bodega = reserva.map(ReservaInventario::getBodega).orElseGet(() -> almacen.deLinea(detalle));
         Item item = itemRepository.bloquear(encontrado.get().getId()).orElseThrow();
         BigDecimal sobra = BigDecimal.valueOf(anterior - nueva);
         reserva.ifPresent(r -> {
@@ -356,9 +371,17 @@ public class ReservaInventarioService {
         }
     }
 
-    /** Suma a lo comprometido para la línea, sin pasar de lo que le falta por entregar. */
+    /**
+     * Suma a lo comprometido para la línea, sin pasar de lo que le falta por entregar. Si la línea ya reserva en otra
+     * bodega lo que llegó queda libre: una línea reserva en una sola bodega.
+     */
     private void aumentarReserva(PedidoDetalle detalle, Item item, Bodega bodega, BigDecimal cantidad, String usuario) {
         ReservaInventario actual = reservaRepository.findByPedidoDetalleId(detalle.getId()).orElse(null);
+        if (actual != null && !actual.getBodega().getId().equals(bodega.getId())) {
+            log.info("Línea {} del pedido {}: reserva en {}; las {} que llegaron a {} quedan libres", detalle.getId(),
+                    detalle.getPedido().getNumeroPedido(), actual.getBodega().getCodigo(), cantidad, bodega.getCodigo());
+            return;
+        }
         BigDecimal reservada = actual == null ? BigDecimal.ZERO : actual.getCantidad();
         BigDecimal nueva = reservada.add(cantidad).min(BigDecimal.valueOf(detalle.cantidadPorEntregar()));
         if (nueva.signum() > 0) {
@@ -366,6 +389,12 @@ public class ReservaInventarioService {
         } else if (actual != null) {
             reservaRepository.delete(actual);
         }
+    }
+
+    /** La bodega de la reserva de la línea o, si no tiene, la de producto terminado de su tipo. */
+    public Bodega bodegaDeLinea(PedidoDetalle detalle) {
+        return reservaRepository.findByPedidoDetalleId(detalle.getId()).map(ReservaInventario::getBodega)
+                .orElseGet(() -> almacen.deLinea(detalle));
     }
 
     private BigDecimal libreSinLinea(Item item, Bodega bodega, Long detalleId) {
@@ -401,6 +430,10 @@ public class ReservaInventarioService {
 
     private Optional<Item> item(PedidoDetalle d) {
         return itemRepository.findByCodigo(sku(d).strip());
+    }
+
+    private static TipoAlistamiento tipo(PedidoDetalle d) {
+        return d.getTipoAlistamiento() == null ? TipoAlistamiento.NACIONAL : d.getTipoAlistamiento();
     }
 
     private static String sku(PedidoDetalle d) {

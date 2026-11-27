@@ -3,6 +3,9 @@ package co.com.plast_innova.app_plastinnova_backend.modules.production.applicati
 import co.com.plast_innova.app_plastinnova_backend.modules.catalog.domain.EstadoDetalle;
 import co.com.plast_innova.app_plastinnova_backend.modules.inventory.application.dto.MovimientoDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.inventory.application.services.AlmacenProductoTerminado;
+import co.com.plast_innova.app_plastinnova_backend.modules.inventory.application.services.ReservaInventarioService;
+import co.com.plast_innova.app_plastinnova_backend.modules.inventory.domain.ReservaInventario;
+import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.AsignacionReservasDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.inventory.application.services.InventarioService;
 import co.com.plast_innova.app_plastinnova_backend.modules.inventory.repositories.MovimientoInventarioRepository;
 import co.com.plast_innova.app_plastinnova_backend.modules.material.application.services.ListaMaterialesService;
@@ -14,6 +17,7 @@ import co.com.plast_innova.app_plastinnova_backend.modules.material.repositories
 import co.com.plast_innova.app_plastinnova_backend.modules.order.application.mapper.PedidoMapper;
 import co.com.plast_innova.app_plastinnova_backend.modules.order.domain.Pedido;
 import co.com.plast_innova.app_plastinnova_backend.modules.order.domain.PedidoDetalle;
+import co.com.plast_innova.app_plastinnova_backend.modules.order.domain.TipoAlistamiento;
 import co.com.plast_innova.app_plastinnova_backend.modules.order.repositories.PedidoDetalleRepository;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.CantidadProductoRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.ComponenteOrdenDTO;
@@ -54,6 +58,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -86,6 +91,8 @@ public class OrdenProduccionService {
     private final InventarioService inventario;
     private final MovimientoInventarioRepository movimientoRepository;
     private final AlmacenProductoTerminado almacen;
+    private final ReservaInventarioService reservasLineas;
+    private final ReservaComponentesService reservasComponentes;
     private final RutaProduccionService rutas;
     private final SeguimientoLineas seguimiento;
     private final PedidoMapper pedidoMapper;
@@ -222,6 +229,7 @@ public class OrdenProduccionService {
         orden.getProductos().forEach(p -> seguimiento.sincronizar(p, recepcion, usuario, "Orden creada"));
         registrar(orden, TipoHistorialOrden.CREACION, totalPiezas(orden), usuario,
                 Optional.ofNullable(orden.getObservaciones()).orElse(descripcion(orden)));
+        reservasComponentes.asignarPorLlegada(componentes(orden.getProductos()), usuario);
         return obtener(orden.getId());
     }
 
@@ -257,6 +265,7 @@ public class OrdenProduccionService {
         seguimiento.sincronizar(producto, recepcion, usuario, "Producto agregado a la orden");
         registrar(orden, TipoHistorialOrden.EDICION, producto.getCantidad(), usuario,
                 "Agrega " + producto.getCantidad() + " de " + producto.getItem().getCodigo() + ".");
+        reservasComponentes.asignarPorLlegada(componentes(List.of(producto)), usuario);
         return obtener(id);
     }
 
@@ -284,8 +293,13 @@ public class OrdenProduccionService {
         producto.setCantidad(request.cantidad());
         seguimiento.sincronizar(producto, rutas.recepcion(), usuario, cambio);
         seguimiento.cerrarSiCompleta(orden);
-        ordenRepository.save(orden);
+        ordenRepository.saveAndFlush(orden);
         registrar(orden, TipoHistorialOrden.EDICION, request.cantidad(), usuario, cambio);
+        if (diferencia < 0) {
+            reservasComponentes.ajustar(producto);
+        } else {
+            reservasComponentes.asignarPorLlegada(componentes(List.of(producto)), usuario);
+        }
         return obtener(id);
     }
 
@@ -304,6 +318,7 @@ public class OrdenProduccionService {
         if (!producto.lineasActivas().isEmpty()) {
             throw new BusinessRuleException(producto.getItem().getCodigo() + " atiende líneas de pedido: desvincúlelas primero.");
         }
+        reservasComponentes.liberarProducto(producto);
         List<OrdenProduccionLinea> antecedentes = List.copyOf(producto.getLineas());
         orden.getLineas().removeAll(antecedentes);
         lineaRepository.deleteAll(antecedentes);
@@ -359,10 +374,14 @@ public class OrdenProduccionService {
         return obtener(id);
     }
 
-    /** Las líneas que atendía quedan en la etapa en que estén; lo que ya llegó al almacén sigue en el inventario. */
+    /**
+     * Las líneas que atendía quedan en la etapa en que estén; lo que ya llegó al almacén sigue en el inventario y los
+     * componentes que tenía reservados quedan libres.
+     */
     @Transactional
     public OrdenProduccionDTO anular(Long id, String justificacion, String usuario) {
         OrdenProduccion orden = abierta(id);
+        reservasComponentes.liberarOrden(orden);
         orden.lineasActivas().forEach(l -> l.setActiva(false));
         orden.setEstado(EstadoOrdenProduccion.ANULADA);
         orden.setFechaCierre(FechaUtc.ahora());
@@ -371,6 +390,41 @@ public class OrdenProduccionService {
                 orden.getProductos().stream().mapToInt(OrdenProduccionProducto::enProceso).sum(), usuario,
                 justificacion.strip());
         return obtener(id);
+    }
+
+    /** «Asignar pendientes»: las órdenes abiertas reservan, por orden de llegada, los componentes que les faltan. */
+    @Transactional
+    public AsignacionReservasDTO asignarReservasPendientes(String usuario) {
+        return reservasComponentes.asignarPendientes(usuario);
+    }
+
+    /** La orden reserva ya los componentes que le faltan y alcancen, sin esperar su turno. */
+    @Transactional
+    public OrdenProduccionDTO reservarComponentes(Long id, String usuario) {
+        OrdenProduccion orden = abierta(id);
+        AsignacionReservasDTO asignacion = reservasComponentes.reservarOrden(orden, usuario);
+        if (asignacion.componentesReservados() > 0) {
+            registrar(orden, TipoHistorialOrden.EDICION, null, usuario,
+                    "Reserva " + asignacion.componentesReservados() + " componentes.");
+        }
+        return obtener(id);
+    }
+
+    /** Los componentes reservados por la orden quedan libres, para que los tome otra orden o pedido. */
+    @Transactional
+    public OrdenProduccionDTO liberarComponentes(Long id, String usuario) {
+        OrdenProduccion orden = abierta(id);
+        reservasComponentes.liberarOrden(orden);
+        registrar(orden, TipoHistorialOrden.EDICION, null, usuario, "Libera los componentes reservados.");
+        return obtener(id);
+    }
+
+    /** Ítems de los componentes que consumen los productos. */
+    private Set<Integer> componentes(Collection<OrdenProduccionProducto> productos) {
+        return productos.stream()
+                .flatMap(p -> reservasComponentes.requerimientos(p).stream())
+                .map(r -> r.componente().itemId())
+                .collect(Collectors.toSet());
     }
 
     /**
@@ -392,11 +446,7 @@ public class OrdenProduccionService {
             throw new BusinessRuleException("Las líneas tienen " + asignado + " piezas de " + codigo
                     + " asignadas: el producto no puede quedar con " + cantidad + ".");
         }
-        Bodega bodega = bodegaDestino(item, Texto.limpiar(request.bodegaDestino()));
-        if (!lineas.isEmpty() && !bodega.getId().equals(almacen.obtener().getId())) {
-            throw new BusinessRuleException(codigo + " entrega en " + bodega.getCodigo() + ": solo lo que entra a "
-                    + almacen.codigo() + " atiende pedidos.");
-        }
+        Bodega bodega = bodegaDestino(item, Texto.limpiar(request.bodegaDestino()), lineas);
         RutaProduccionService.RutaResuelta ruta = rutas.deItem(item);
         OrdenProduccionProducto producto = new OrdenProduccionProducto();
         producto.setOrden(orden);
@@ -427,10 +477,14 @@ public class OrdenProduccionService {
 
     private void asignar(OrdenProduccion orden, OrdenProduccionProducto producto, PedidoDetalle detalle, int cantidad,
                          EstadoDetalle recepcion) {
-        if (!producto.getBodegaDestino().getId().equals(almacen.obtener().getId())) {
-            throw new BusinessRuleException(producto.getItem().getCodigo() + " entrega en "
-                    + producto.getBodegaDestino().getCodigo() + ": solo lo que entra a " + almacen.codigo()
-                    + " atiende pedidos.");
+        Bodega deLaLinea = reservasLineas.bodegaDeLinea(detalle);
+        Bodega porTipo = almacen.deLinea(detalle);
+        if (!producto.getBodegaDestino().getId().equals(deLaLinea.getId())
+                && !producto.getBodegaDestino().getId().equals(porTipo.getId())) {
+            throw new BusinessRuleException("La línea " + detalle.getPosicion() + " del pedido "
+                    + detalle.getPedido().getNumeroPedido() + " recibe en " + deLaLinea.getCodigo() + " y "
+                    + producto.getItem().getCodigo() + " entrega en " + producto.getBodegaDestino().getCodigo()
+                    + ": las líneas nacionales e internacionales van en órdenes separadas.");
         }
         String motivo = seguimiento.motivoNoVinculable(producto, detalle, recepcion);
         if (motivo != null) {
@@ -473,18 +527,26 @@ public class OrdenProduccionService {
         boolean enCurso = orden.estaAbierta() && !p.terminado();
         int piezas = enCurso ? p.enProceso() : p.getCantidadRecibida() + p.getCantidadBaja();
         Map<String, Optional<Bodega>> bodegas = new HashMap<>();
+        Map<String, ReservaInventario> reservas = reservasComponentes.reservasDe(p);
         List<ComponenteOrdenDTO> componentes = listaMateriales.componentesDirectos(p.getItem().getCodigo()).stream()
                 .map(c -> {
                     BigDecimal requerido = c.cantidadPorUnidad().multiply(BigDecimal.valueOf(piezas));
-                    BigDecimal libre = Optional.ofNullable(c.bodega())
-                            .flatMap(b -> bodegas.computeIfAbsent(b, bodegaRepository::findByCodigo))
-                            .map(b -> inventario.libre(c.itemId(), b.getId()).max(BigDecimal.ZERO))
+                    Optional<Bodega> bodega = Optional.ofNullable(c.bodega())
+                            .flatMap(b -> bodegas.computeIfAbsent(b, bodegaRepository::findByCodigo));
+                    BigDecimal libre = bodega.map(b -> inventario.libre(c.itemId(), b.getId()).max(BigDecimal.ZERO))
                             .orElse(null);
+                    // Si la lista trae el componente dos veces en la misma bodega, la reserva cubre ambas
+                    BigDecimal reservado = bodega
+                            .map(b -> reservas.get(ReservaComponentesService.clave(c.itemId(), b.getId())))
+                            .map(ReservaInventario::getCantidad)
+                            .orElse(BigDecimal.ZERO);
                     boolean alcanza = !enCurso || c.bodega() == null
-                            || (libre != null && libre.compareTo(requerido) >= 0);
+                            || (libre != null && libre.add(reservado).compareTo(requerido) >= 0);
+                    boolean reservadoCompleto = !enCurso || c.bodega() == null || reservado.compareTo(requerido) >= 0;
                     return new ComponenteOrdenDTO(c.codigo(), c.descripcion(), c.tipo(), c.unidad(), c.bodega(),
                             Decimales.paraMostrar(c.cantidadPorUnidad()), Decimales.paraMostrar(requerido),
-                            Decimales.paraMostrar(libre), alcanza);
+                            Decimales.paraMostrar(libre), Decimales.paraMostrar(reservado), alcanza,
+                            reservadoCompleto);
                 })
                 .toList();
         List<LineaOrdenDTO> lineas = p.getLineas().stream()
@@ -505,9 +567,10 @@ public class OrdenProduccionService {
 
     /**
      * Destino por defecto: los productos terminados (y los ítems que no son componente de nadie) van a la bodega de
-     * producto terminado; los demás, a la bodega donde la lista de materiales los consume.
+     * producto terminado de las líneas que atienden (1P004 nacional, 1P003 internacional; sin líneas, la nacional);
+     * los demás, a la bodega donde la lista de materiales los consume.
      */
-    private Bodega bodegaDestino(Item item, String codigo) {
+    private Bodega bodegaDestino(Item item, String codigo, List<VinculoLineaRequestDTO> lineas) {
         if (codigo != null) {
             return bodegaRepository.findByCodigo(codigo)
                     .orElseThrow(() -> new ResourceNotFoundException("La bodega " + codigo + " no existe."));
@@ -518,7 +581,13 @@ public class OrdenProduccionService {
                 return consumo.get();
             }
         }
-        return almacen.obtener();
+        if (!lineas.isEmpty()) {
+            return detalleRepository.findById(lineas.getFirst().detalleId())
+                    .map(reservasLineas::bodegaDeLinea)
+                    .orElseThrow(() -> new ResourceNotFoundException("La línea de pedido "
+                            + lineas.getFirst().detalleId() + " no existe."));
+        }
+        return almacen.obtener(TipoAlistamiento.NACIONAL);
     }
 
     private LineaOrdenDTO linea(PedidoDetalle d, String itemCodigo, String itemDescripcion, int cantidad,

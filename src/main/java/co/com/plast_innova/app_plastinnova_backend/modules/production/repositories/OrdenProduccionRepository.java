@@ -10,6 +10,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.List;
 import java.util.Optional;
 
 @Repository
@@ -20,6 +21,10 @@ public interface OrdenProduccionRepository extends JpaRepository<OrdenProduccion
 
     @EntityGraph(attributePaths = {"productos", "productos.item", "productos.bodegaDestino", "productos.ruta"})
     Optional<OrdenProduccion> findDetalleById(Long id);
+
+    /** Órdenes en un estado por orden de llegada: la fila con que reservan componentes. */
+    @EntityGraph(attributePaths = {"productos", "productos.item"})
+    List<OrdenProduccion> findByEstadoOrderByFechaCreacionAscIdAsc(EstadoOrdenProduccion estado);
 
     /**
      * De la más reciente. El texto filtra por número, ítem (código o descripción) de alguno de sus productos o número

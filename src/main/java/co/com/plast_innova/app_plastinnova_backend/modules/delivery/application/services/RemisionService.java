@@ -18,6 +18,7 @@ import co.com.plast_innova.app_plastinnova_backend.modules.inventory.application
 import co.com.plast_innova.app_plastinnova_backend.modules.inventory.domain.TipoMovimientoInventario;
 import co.com.plast_innova.app_plastinnova_backend.modules.inventory.repositories.MovimientoInventarioRepository;
 import co.com.plast_innova.app_plastinnova_backend.modules.inventory.repositories.ReservaInventarioRepository;
+import co.com.plast_innova.app_plastinnova_backend.modules.inventory.domain.ReservaInventario;
 import co.com.plast_innova.app_plastinnova_backend.modules.material.domain.Bodega;
 import co.com.plast_innova.app_plastinnova_backend.modules.material.domain.Item;
 import co.com.plast_innova.app_plastinnova_backend.modules.material.repositories.ItemRepository;
@@ -54,7 +55,8 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * Remisiones: entregas de producto terminado de un pedido. Cada línea sale de la bodega de producto terminado, primero
+ * Remisiones: entregas de producto terminado de un pedido. Cada línea sale de la bodega de su reserva (sin reserva, de
+ * la de producto terminado de su tipo de alistamiento), primero
  * de lo comprometido para ella y luego de lo libre; cuando sus remisiones completan lo solicitado, la línea pasa sola
  * a Entregado (ya no se marca a mano). Anular una remisión devuelve el producto a los slots de donde salió, lo vuelve a
  * comprometer para la línea y la regresa a la etapa en que estaba.
@@ -108,25 +110,25 @@ public class RemisionService {
     @Transactional(readOnly = true)
     public EntregasPedidoDTO entregasPedido(Long pedidoId) {
         Pedido pedido = pedido(pedidoId);
-        Bodega bodega = almacen.obtener();
         String cerrado = motivoCerrado(pedido);
         List<PedidoDetalle> detalles = detalleRepository.findByPedidoIdAndEliminadoEnFmFalse(pedidoId).stream()
                 .sorted(Comparator.comparing(PedidoDetalle::getPosicion, Comparator.nullsLast(Comparator.naturalOrder()))
                         .thenComparing(PedidoDetalle::getId))
                 .toList();
-        Map<Long, BigDecimal> reservadas = new HashMap<>();
-        reservaRepository.findByPedidoDetallePedidoId(pedidoId)
-                .forEach(r -> reservadas.put(r.getPedidoDetalle().getId(), r.getCantidad()));
+        Map<Long, ReservaInventario> reservas = new HashMap<>();
+        reservaRepository.findByPedidoDetallePedidoId(pedidoId).forEach(r -> reservas.put(r.getPedidoDetalle().getId(), r));
         Map<Long, String> ordenes = ordenLineaRepository.activasDe(detalles.stream().map(PedidoDetalle::getId).toList())
                 .stream().collect(Collectors.toMap(OrdenProduccionLineaRepository.OrdenDeLinea::getDetalleId,
                         OrdenProduccionLineaRepository.OrdenDeLinea::getNumero));
-        Map<Integer, BigDecimal> libres = new HashMap<>();
+        Map<String, BigDecimal> libres = new HashMap<>();
 
         List<LineaEntregaDTO> lineas = detalles.stream().map(d -> {
             Optional<Item> item = item(d);
-            BigDecimal reservada = reservadas.getOrDefault(d.getId(), BigDecimal.ZERO);
-            BigDecimal libre = item.map(i -> libres.computeIfAbsent(i.getId(),
-                    id -> inventario.libre(id, bodega.getId()).max(BigDecimal.ZERO))).orElse(BigDecimal.ZERO);
+            ReservaInventario reserva = reservas.get(d.getId());
+            BigDecimal reservada = reserva == null ? BigDecimal.ZERO : reserva.getCantidad();
+            Bodega bodega = reserva != null ? reserva.getBodega() : almacen.deLinea(d);
+            BigDecimal libre = item.map(i -> libres.computeIfAbsent(i.getId() + "@" + bodega.getId(),
+                    k -> inventario.libre(i.getId(), bodega.getId()).max(BigDecimal.ZERO))).orElse(BigDecimal.ZERO);
             String motivo = cerrado != null ? cerrado : motivoLinea(d);
             int maximo = 0;
             if (motivo == null) {
@@ -139,12 +141,12 @@ public class RemisionService {
             return new LineaEntregaDTO(d.getId(), d.getPosicion(), sku(d),
                     item.map(Item::getDescripcion).filter(t -> !t.isBlank()).orElse(d.getProducto().getNombre()),
                     item.map(Item::getUnidad).orElse(null), pedidoMapper.toEstadoResponseDTO(d.getEstadoActual()),
-                    d.getCantidadSolicitada(), d.getCantidadEntregada(), d.cantidadPorEntregar(),
+                    d.getCantidadSolicitada(), d.getCantidadEntregada(), d.cantidadPorEntregar(), bodega.getCodigo(),
                     Decimales.paraMostrar(reservada), Decimales.paraMostrar(libre), maximo, item.isEmpty(),
                     ordenes.get(d.getId()), motivo);
         }).toList();
         return new EntregasPedidoDTO(pedido.getId(), pedido.getNumeroPedido(), pedido.getCliente().getRazonSocial(),
-                bodega.getCodigo(), cerrado, lineas,
+                cerrado, lineas,
                 remisionRepository.findByPedidoIdOrderByFechaDescIdDesc(pedidoId).stream().map(this::dto).toList());
     }
 

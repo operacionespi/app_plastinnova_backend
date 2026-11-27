@@ -12,6 +12,7 @@ import co.com.plast_innova.app_plastinnova_backend.modules.material.application.
 import co.com.plast_innova.app_plastinnova_backend.modules.order.application.dto.CambioEstadoDetalleRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.order.application.services.PedidoService;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.AsignacionItemsRequestDTO;
+import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.AsignacionReservasDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.BajaProcesoRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.CantidadProductoRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.ComponenteOrdenDTO;
@@ -55,14 +56,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Órdenes de producción contra SQL Server real. Lista: IT-PT1 = 2 × LAM/IT (1A001) + 0.5 kg RESINA-IT (1A013);
- * IT-PT2 no tiene componentes y sigue la ruta «Sin resina».
+ * IT-PT2 no tiene componentes y sigue la ruta «Sin resina». El producto terminado de las líneas nacionales entra a
+ * 1P004.
  */
 @SpringBootTest
 class OrdenProduccionIntegrationTest extends PruebaIntegracion {
 
     private static final String BODEGAS = """
             f150_id,f150_descripcion,f150_descripcion_corta
-            1A001,Almacen PT,AlmacenPT
+            1A001,Almacen semiterminado,Almacen1
+            1P003,Despacho internacional,DespInt
+            1P004,Despacho nacional,DespNal
             1A013,Almacen de resina,Almacen13
             1F001,Fabrica IT,Fabrica1
             """;
@@ -93,6 +97,7 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
 
     private int a1;
     private int r1;
+    private int pt;
 
     @BeforeEach
     void preparar() {
@@ -101,6 +106,7 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
                 LISTA.getBytes(StandardCharsets.UTF_8), USUARIO);
         a1 = slotService.crear(new SlotRequestDTO(bodega("1A001"), "A-01", null, null)).id();
         r1 = slotService.crear(new SlotRequestDTO(bodega("1A013"), "R-01", null, null)).id();
+        pt = slotService.crear(new SlotRequestDTO(bodega("1P004"), "P-01", null, null)).id();
         jdbc.update("INSERT INTO Cliente (filemaker_id, razon_social) VALUES ('IT Cliente', 'IT Cliente')");
         jdbc.update("INSERT INTO Producto (filemaker_id, sku, nombre) VALUES ('IT-PT1', 'IT-PT1', 'IT-PT1')");
         jdbc.update("INSERT INTO Producto (filemaker_id, sku, nombre) VALUES ('IT-PT2', 'IT-PT2', 'IT-PT2')");
@@ -123,7 +129,7 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
     void lasPiezasAvanzanPorEntregasEntreProcesosYLasLineasLasSiguen() {
         mover("LAM/IT", a1, "20");
         mover("RESINA-IT", r1, "2");
-        mover("IT-PT1", a1, "1");
+        mover("IT-PT1", pt, "1");
         int f1 = bodega("1F001");
         fabricaService.asignarProcesos(f1, new ProcesosFabricaRequestDTO(
                 List.of(estado("SOLICITADO"), estado("EN_ENSAMBLE"), estado("CALIDAD"))));
@@ -161,6 +167,12 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
         assertEquals(4, pt2.cantidad());
         assertEquals(1, pt1.porAsignar());
         assertEquals(List.of("LAM/IT", "RESINA-IT"), pt1.componentes().stream().map(ComponenteOrdenDTO::codigo).toList());
+        assertEquals("1P004", pt1.bodegaDestino());
+        // Al crearla reserva los componentes que alcanzan completos: las 20 láminas sí, los 5 kg de resina no
+        assertEquals(new BigDecimal("20"), pt1.componentes().get(0).reservado());
+        assertTrue(pt1.componentes().get(0).reservadoCompleto());
+        assertEquals(BigDecimal.ZERO, pt1.componentes().get(1).reservado());
+        assertFalse(pt1.componentes().get(1).reservadoCompleto());
         assertEquals("SOLICITADO", codigoEstadoLinea(l1));
         assertTrue(ordenService.lineasPendientes("IT-P", PageRequest.of(0, 20)).getContent().stream()
                 .noneMatch(l -> l.detalleId().equals(l1)));
@@ -195,7 +207,8 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
         // 5 piezas piden 2.5 kg de resina y hay 2: se rechaza sin mover nada
         BusinessRuleException sinResina = assertThrows(BusinessRuleException.class,
                 () -> entregar(orden.id(), pt1.id(), "CALIDAD", "ALMACEN1", 5, null));
-        assertTrue(sinResina.getMessage().contains("RESINA-IT en 1A013: requiere 2.5 y hay 2"), sinResina.getMessage());
+        assertTrue(sinResina.getMessage().contains("RESINA-IT en 1A013: requiere 2.5 y hay 0 reservadas para la orden y 2 libres"),
+                sinResina.getMessage());
         assertEquals(new BigDecimal("20"), saldo("LAM/IT", "A-01"));
 
         mover("RESINA-IT", r1, "3");
@@ -203,6 +216,8 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
         assertEquals(5, producto(recibida, "IT-PT1").cantidadRecibida());
         assertEquals(new BigDecimal("5"), saldo("IT-PT1", "PRODUCCION"));
         assertEquals(new BigDecimal("10"), saldo("LAM/IT", "A-01"));
+        // Las láminas salieron de lo reservado: queda reservado lo de las 5 piezas en proceso
+        assertEquals(new BigDecimal("10"), producto(recibida, "IT-PT1").componentes().get(0).reservado());
         // Las 5 son para P1 (primera en asignarse); su pieza que falta está en Resina
         assertEquals(new BigDecimal("5"), reservaService.reservasPedido(p1).lineas().stream()
                 .filter(l -> l.detalleId().equals(l1)).findFirst().orElseThrow().reservada());
@@ -234,6 +249,8 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
         assertEquals(EstadoOrdenProduccion.TERMINADA, terminada.estado());
         assertEquals(new BigDecimal("0"), saldo("LAM/IT", "A-01"));
         assertEquals(new BigDecimal("0"), saldo("RESINA-IT", "R-01"));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM Reserva_Inventario WHERE orden_produccion_producto_id IS NOT NULL", Integer.class));
         assertEquals(new BigDecimal("6"), reservaService.reservasPedido(p1).lineas().stream()
                 .filter(l -> l.detalleId().equals(l1)).findFirst().orElseThrow().reservada());
         assertEquals(new BigDecimal("4"), reservaService.reservasPedido(p2).lineas().getFirst().reservada());
@@ -302,6 +319,71 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
         // Las rutas solo llevan procesos: la etapa de almacén va sola al final
         assertThrows(BusinessRuleException.class, () -> rutaService.crear(new RutaProduccionRequestDTO("Mala", null,
                 List.of(paso("EN_ENSAMBLE", bodega("1F001")), paso("ALMACEN1", bodega("1F001"))), null)));
+    }
+
+    @Test
+    void losComponentesSeReservanPorOrdenDeLlegadaYTodoONada() {
+        mover("LAM/IT", a1, "10");
+        mover("RESINA-IT", r1, "10");
+        OrdenProduccionDTO a = libre("IT-PT1", 4);   // 8 láminas: alcanzan
+        OrdenProduccionDTO b = libre("IT-PT1", 3);   // 6 láminas: quedan 2 libres, no se reserva nada de ellas
+        assertEquals(new BigDecimal("8"), lamina(a).reservado());
+        assertEquals(BigDecimal.ZERO, lamina(b).reservado());
+        assertFalse(lamina(b).reservadoCompleto());
+        assertFalse(lamina(b).alcanza());
+        assertTrue(producto(b, "IT-PT1").componentes().get(1).reservadoCompleto(), "La resina sí alcanzó");
+
+        // Lo reservado por las órdenes no sale con un movimiento manual
+        BusinessRuleException comprometidas = assertThrows(BusinessRuleException.class, () -> inventarioService.registrar(
+                new MovimientoRequestDTO(TipoMovimientoInventario.SALIDA, "LAM/IT", a1, null, new BigDecimal("3"), null,
+                        null), USUARIO));
+        assertTrue(comprometidas.getMessage().contains("comprometidas para pedidos u órdenes en 1A001: solo se pueden sacar 2"),
+                comprometidas.getMessage());
+
+        // Llegan 4 más: la orden nueva no adelanta a B, que esperaba primero
+        mover("LAM/IT", a1, "4");
+        OrdenProduccionDTO c = libre("IT-PT1", 2);
+        assertEquals(new BigDecimal("6"), lamina(ordenService.obtener(b.id())).reservado());
+        assertEquals(BigDecimal.ZERO, lamina(c).reservado());
+
+        // A libera sus láminas y C las toma sin esperar su turno
+        ordenService.liberarComponentes(a.id(), USUARIO);
+        assertEquals(BigDecimal.ZERO, lamina(ordenService.obtener(a.id())).reservado());
+        assertEquals(new BigDecimal("4"), lamina(ordenService.reservarComponentes(c.id(), USUARIO)).reservado());
+
+        // Asignar pendientes: A recupera su resina, pero pide 8 láminas y quedan 4 libres; nada se reserva a medias
+        AsignacionReservasDTO asignacion = ordenService.asignarReservasPendientes(USUARIO);
+        assertEquals(1, asignacion.componentesReservados());
+        assertEquals(1, asignacion.componentesPendientes());
+        assertEquals(List.of(a.numero()), asignacion.ordenesPendientes());
+        assertTrue(asignacion.detallePendientes().getFirst().contains("LAM/IT en 1A001: faltan 8, hay 4 libres"),
+                asignacion.detallePendientes().toString());
+        assertEquals(BigDecimal.ZERO, lamina(ordenService.obtener(a.id())).reservado());
+
+        // Bajar la cantidad libera lo que sobra; anular libera todo
+        OrdenProduccionDTO menos = ordenService.cambiarCantidad(c.id(), producto(c, "IT-PT1").id(),
+                new CantidadProductoRequestDTO(1), USUARIO);
+        assertEquals(new BigDecimal("2"), lamina(menos).reservado());
+        assertEquals(1, reservaService.listar(c.numero(), PageRequest.of(0, 10)).getContent().stream()
+                .filter(r -> "LAM/IT".equals(r.itemCodigo())).count());
+        ordenService.anular(b.id(), "Cancelada", USUARIO);
+        assertEquals(0, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM Reserva_Inventario r JOIN Orden_Produccion_Producto p
+                  ON p.id = r.orden_produccion_producto_id WHERE p.orden_produccion_id = ?""", Integer.class, b.id()));
+
+        // Ahora A sí alcanza: 14 - 2 de C = 12 libres
+        assertEquals(1, ordenService.asignarReservasPendientes(USUARIO).componentesReservados());
+        assertEquals(new BigDecimal("8"), lamina(ordenService.obtener(a.id())).reservado());
+    }
+
+    private OrdenProduccionDTO libre(String item, int cantidad) {
+        return ordenService.crear(new OrdenProduccionRequestDTO(null, null,
+                List.of(new ProductoOrdenRequestDTO(item, cantidad, null, null))), USUARIO);
+    }
+
+    private static ComponenteOrdenDTO lamina(OrdenProduccionDTO orden) {
+        return producto(orden, "IT-PT1").componentes().stream().filter(c -> c.codigo().equals("LAM/IT")).findFirst()
+                .orElseThrow();
     }
 
     private PasoRutaRequestDTO paso(String etapa, int fabrica) {

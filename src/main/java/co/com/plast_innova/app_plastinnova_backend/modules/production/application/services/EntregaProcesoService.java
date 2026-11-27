@@ -4,11 +4,9 @@ import co.com.plast_innova.app_plastinnova_backend.modules.catalog.domain.Estado
 import co.com.plast_innova.app_plastinnova_backend.modules.inventory.application.services.AlmacenProductoTerminado;
 import co.com.plast_innova.app_plastinnova_backend.modules.inventory.application.services.InventarioService;
 import co.com.plast_innova.app_plastinnova_backend.modules.inventory.application.services.ReferenciaMovimiento;
-import co.com.plast_innova.app_plastinnova_backend.modules.material.application.dto.ComponenteDirectoDTO;
-import co.com.plast_innova.app_plastinnova_backend.modules.material.application.services.ListaMaterialesService;
+import co.com.plast_innova.app_plastinnova_backend.modules.inventory.domain.ReservaInventario;
 import co.com.plast_innova.app_plastinnova_backend.modules.material.domain.Bodega;
 import co.com.plast_innova.app_plastinnova_backend.modules.material.domain.Item;
-import co.com.plast_innova.app_plastinnova_backend.modules.material.repositories.BodegaRepository;
 import co.com.plast_innova.app_plastinnova_backend.modules.material.repositories.ItemRepository;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.BajaProcesoRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.EntregaProcesoRequestDTO;
@@ -34,13 +32,15 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Entregas entre procesos de un producto de la orden:
  * <ul>
  *   <li><b>Avance</b>: al proceso siguiente de su ruta. Desde el último va al almacén: se consumen los componentes
- *       directos de la lista de materiales (si alguno no alcanza se rechaza), las piezas entran al slot de producción
- *       de la bodega destino y quedan comprometidas para las líneas que las esperan.</li>
+ *       directos de la lista de materiales, primero lo reservado por el producto y luego lo libre (si alguno no
+ *       alcanza se rechaza); las piezas entran al slot de producción de la bodega destino y quedan comprometidas
+ *       para las líneas que las esperan.</li>
  *   <li><b>Devolución</b>: a un proceso anterior, con el motivo (reproceso).</li>
  *   <li><b>Baja</b>: desecho. Las piezas salen de la orden y sus componentes se consumen igual que al recibirlas.</li>
  * </ul>
@@ -54,13 +54,12 @@ public class EntregaProcesoService {
     private final OrdenProduccionProductoRepository productoRepository;
     private final EntregaProcesoRepository entregaRepository;
     private final ItemRepository itemRepository;
-    private final BodegaRepository bodegaRepository;
-    private final ListaMaterialesService listaMateriales;
     private final InventarioService inventario;
     private final AlmacenProductoTerminado almacen;
     private final RutaProduccionService rutas;
     private final SeguimientoLineas seguimiento;
     private final OrdenProduccionService ordenes;
+    private final ReservaComponentesService reservasComponentes;
 
     @Transactional
     public OrdenProduccionDTO entregar(Long ordenId, EntregaProcesoRequestDTO request, String usuario) {
@@ -112,6 +111,7 @@ public class EntregaProcesoService {
         }
         registrar(producto, tipo, origen.getEtapa(), destino, request.cantidad(), usuario, observaciones);
         cerrar(producto, recepcion, usuario, observaciones);
+        reservasComponentes.ajustar(producto);
         return ordenes.obtener(ordenId);
     }
 
@@ -129,6 +129,7 @@ public class EntregaProcesoService {
         registrar(producto, TipoEntregaProceso.BAJA, etapa.getEtapa(), null, request.cantidad(), usuario, motivo);
         cerrar(producto, rutas.recepcion(), usuario, "Baja de " + request.cantidad() + " en "
                 + etapa.getEtapa().getNombre());
+        reservasComponentes.ajustar(producto);
         return ordenes.obtener(ordenId);
     }
 
@@ -147,32 +148,34 @@ public class EntregaProcesoService {
     }
 
     /**
-     * Consume los componentes directos de las piezas (si alguno no alcanza no se mueve nada) y, si se reciben, entran
-     * al slot de producción de la bodega destino.
+     * Consume los componentes directos de las piezas (si alguno no alcanza no se mueve nada): primero lo que el
+     * producto tiene reservado y luego lo libre de la bodega. Si se reciben, las piezas entran al slot de producción
+     * de la bodega destino.
      */
     private void consumir(OrdenProduccionProducto producto, int piezas, String motivo, String usuario, boolean recibir) {
         Item item = producto.getItem();
         BigDecimal cantidad = BigDecimal.valueOf(piezas);
-        List<ComponenteDirectoDTO> componentes = listaMateriales.componentesDirectos(item.getCodigo()).stream()
-                .filter(c -> c.bodega() != null)
-                .sorted(Comparator.comparing(ComponenteDirectoDTO::itemId))
+        List<ReservaComponentesService.Requerimiento> componentes = reservasComponentes.requerimientos(producto).stream()
+                .sorted(Comparator.comparing((ReservaComponentesService.Requerimiento r) -> r.componente().itemId()))
                 .toList();
         // Bloqueo de todos los ítems en orden de id: dos órdenes que consumen lo mismo se hacen en fila
-        List<Integer> ids = new ArrayList<>(componentes.stream().map(ComponenteDirectoDTO::itemId).toList());
+        List<Integer> ids = new ArrayList<>(componentes.stream().map(r -> r.componente().itemId()).toList());
         ids.add(item.getId());
         Map<Integer, Item> bloqueados = new HashMap<>();
         ids.stream().distinct().sorted().forEach(i -> bloqueados.put(i, itemRepository.bloquear(i).orElseThrow()));
 
-        Map<String, Bodega> bodegas = new HashMap<>();
+        Map<String, ReservaInventario> reservas = reservasComponentes.reservasDe(producto);
         List<String> faltantes = new ArrayList<>();
-        for (ComponenteDirectoDTO c : componentes) {
-            Bodega bodega = bodegas.computeIfAbsent(c.bodega(), codigo -> bodegaRepository.findByCodigo(codigo)
-                    .orElseThrow(() -> new BusinessRuleException("La bodega " + codigo + " de la lista de materiales no existe.")));
-            BigDecimal requerido = c.cantidadPorUnidad().multiply(cantidad);
-            BigDecimal libre = inventario.libre(c.itemId(), bodega.getId()).max(BigDecimal.ZERO);
-            if (libre.compareTo(requerido) < 0) {
-                faltantes.add(c.codigo() + " en " + bodega.getCodigo() + ": requiere "
-                        + Decimales.paraMostrar(requerido) + " y hay " + Decimales.paraMostrar(libre));
+        for (ReservaComponentesService.Requerimiento r : componentes) {
+            Bodega bodega = r.bodega();
+            BigDecimal requerido = r.cantidadPorUnidad().multiply(cantidad);
+            BigDecimal reservado = Optional.ofNullable(reservas.get(ReservaComponentesService.clave(
+                    r.componente().itemId(), bodega.getId()))).map(ReservaInventario::getCantidad).orElse(BigDecimal.ZERO);
+            BigDecimal libre = inventario.libre(r.componente().itemId(), bodega.getId()).max(BigDecimal.ZERO);
+            if (reservado.add(libre).compareTo(requerido) < 0) {
+                faltantes.add(r.componente().codigo() + " en " + bodega.getCodigo() + ": requiere "
+                        + Decimales.paraMostrar(requerido) + " y hay " + Decimales.paraMostrar(reservado)
+                        + " reservadas para la orden y " + Decimales.paraMostrar(libre) + " libres");
             }
         }
         if (!faltantes.isEmpty()) {
@@ -181,11 +184,16 @@ public class EntregaProcesoService {
         }
         ReferenciaMovimiento referencia = ReferenciaMovimiento.deOrden(producto.getOrden());
         String consumo = recibir ? "Consumo de producción" : "Consumo de producción dada de baja";
-        for (ComponenteDirectoDTO c : componentes) {
-            BigDecimal faltante = inventario.sacarDeBodega(bloqueados.get(c.itemId()), bodegas.get(c.bodega()),
-                    c.cantidadPorUnidad().multiply(cantidad), null, referencia, consumo, usuario);
+        for (ReservaComponentesService.Requerimiento r : componentes) {
+            BigDecimal requerido = r.cantidadPorUnidad().multiply(cantidad);
+            // Lo reservado deja de estarlo antes de salir: la salida solo revisa que no tome lo de otros
+            reservasComponentes.descontar(reservas.get(ReservaComponentesService.clave(r.componente().itemId(),
+                    r.bodega().getId())), requerido);
+            BigDecimal faltante = inventario.sacarDeBodega(bloqueados.get(r.componente().itemId()), r.bodega(),
+                    requerido, null, referencia, consumo, usuario);
             if (faltante.signum() > 0) {
-                throw new IllegalStateException("Faltaron " + faltante + " de " + c.codigo() + " en " + c.bodega());
+                throw new IllegalStateException("Faltaron " + faltante + " de " + r.componente().codigo() + " en "
+                        + r.bodega().getCodigo());
             }
         }
         if (recibir) {

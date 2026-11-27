@@ -1,6 +1,7 @@
 package co.com.plast_innova.app_plastinnova_backend.modules.production.infrastructure.controllers;
 
 import co.com.plast_innova.app_plastinnova_backend.modules.order.application.dto.JustificacionRequestDTO;
+import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.AsignacionReservasDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.BajaProcesoRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.CantidadProductoRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.EdicionOrdenRequestDTO;
@@ -205,11 +206,37 @@ public class OrdenProduccionController {
     }
 
     @Operation(summary = "Anular la orden",
-            description = "Las líneas que atendía quedan en su etapa; lo que llegó al almacén sigue en el inventario.")
+            description = "Las líneas que atendía quedan en su etapa; lo que llegó al almacén sigue en el inventario y "
+                    + "los componentes reservados quedan libres.")
     @PostMapping("/{id}/anulacion")
     @PreAuthorize("hasAuthority('produccion:gestionar')")
     public OrdenProduccionDTO anular(@PathVariable Long id, @Valid @RequestBody JustificacionRequestDTO request,
                                      @Parameter(hidden = true) Principal principal) {
         return ordenService.anular(id, request.justificacion(), principal.getName());
+    }
+
+    @Operation(summary = "Asignar componentes pendientes",
+            description = "Las órdenes abiertas reservan, de la más antigua a la más reciente, cada componente que les "
+                    + "falte completo (todo o nada) si alcanza lo libre de su bodega.")
+    @PostMapping("/reservas/asignar-pendientes")
+    @PreAuthorize("hasAuthority('inventario:reservar')")
+    public AsignacionReservasDTO asignarReservasPendientes(@Parameter(hidden = true) Principal principal) {
+        return ordenService.asignarReservasPendientes(principal.getName());
+    }
+
+    @Operation(summary = "Reservar los componentes de la orden",
+            description = "Reserva ya lo que le falte y alcance, sin esperar el turno de la orden.")
+    @PostMapping("/{id}/reservas")
+    @PreAuthorize("hasAuthority('inventario:reservar')")
+    public OrdenProduccionDTO reservarComponentes(@PathVariable Long id, @Parameter(hidden = true) Principal principal) {
+        return ordenService.reservarComponentes(id, principal.getName());
+    }
+
+    @Operation(summary = "Liberar los componentes de la orden",
+            description = "Lo reservado por la orden queda libre para otras órdenes o pedidos.")
+    @DeleteMapping("/{id}/reservas")
+    @PreAuthorize("hasAuthority('inventario:reservar')")
+    public OrdenProduccionDTO liberarComponentes(@PathVariable Long id, @Parameter(hidden = true) Principal principal) {
+        return ordenService.liberarComponentes(id, principal.getName());
     }
 }

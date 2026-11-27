@@ -15,7 +15,12 @@ public record ComponenteOrdenDTO(
         BigDecimal cantidadPorUnidad,
         /** Para las piezas en proceso (o lo consumido por lo recibido y dado de baja, si el producto terminó). */
         BigDecimal requerido,
-        /** Existencia en la bodega menos lo comprometido por pedidos. */
+        /** Existencia en la bodega menos lo comprometido por pedidos y órdenes. */
         BigDecimal libre,
-        boolean alcanza
+        /** Reservado por este producto de la orden. */
+        BigDecimal reservado,
+        /** Lo reservado más lo libre cubre lo requerido. */
+        boolean alcanza,
+        /** Lo reservado cubre lo requerido (todo o nada). */
+        boolean reservadoCompleto
 ) {}

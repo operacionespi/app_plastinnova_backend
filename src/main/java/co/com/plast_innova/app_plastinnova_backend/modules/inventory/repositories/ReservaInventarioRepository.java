@@ -22,13 +22,27 @@ public interface ReservaInventarioRepository extends JpaRepository<ReservaInvent
 
     List<ReservaInventario> findByPedidoDetallePedidoId(Long pedidoId);
 
-    /** Lo reservado de un ítem en una bodega por todas las líneas de pedido, salvo la excluida (null = ninguna). */
+    /**
+     * Lo reservado de un ítem en una bodega por todas las líneas de pedido y órdenes, salvo la reserva de la línea
+     * excluida (null = ninguna).
+     */
     @Query("""
-            SELECT COALESCE(SUM(r.cantidad), 0) FROM ReservaInventario r
+            SELECT COALESCE(SUM(r.cantidad), 0) FROM ReservaInventario r LEFT JOIN r.pedidoDetalle d
             WHERE r.item.id = :itemId AND r.bodega.id = :bodegaId
-              AND (:excluida IS NULL OR r.pedidoDetalle.id <> :excluida)""")
+              AND (:excluida IS NULL OR d.id IS NULL OR d.id <> :excluida)""")
     BigDecimal totalReservado(@Param("itemId") Integer itemId, @Param("bodegaId") Integer bodegaId,
                               @Param("excluida") Long excluida);
+
+    /** Lo reservado de un ítem en una bodega por todos, salvo la reserva indicada (null = ninguna). */
+    @Query("""
+            SELECT COALESCE(SUM(r.cantidad), 0) FROM ReservaInventario r
+            WHERE r.item.id = :itemId AND r.bodega.id = :bodegaId AND (:excluida IS NULL OR r.id <> :excluida)""")
+    BigDecimal totalReservadoSin(@Param("itemId") Integer itemId, @Param("bodegaId") Integer bodegaId,
+                                 @Param("excluida") Long excluida);
+
+    List<ReservaInventario> findByOrdenProductoId(Long ordenProductoId);
+
+    List<ReservaInventario> findByOrdenProductoOrdenId(Long ordenId);
 
     /** Total reservado de cada ítem por bodega, para el requerimiento neto. */
     @Query("""
@@ -38,14 +52,23 @@ public interface ReservaInventarioRepository extends JpaRepository<ReservaInvent
             GROUP BY r.item.id, r.bodega.codigo""")
     List<ExistenciaRepository.ExistenciaPorBodega> totalizarPorBodega(@Param("itemIds") Collection<Integer> itemIds);
 
-    /** Reservas filtradas por texto del ítem (código o descripción) o número de pedido, de la más reciente. */
+    /**
+     * Reservas filtradas por texto del ítem (código o descripción), número de pedido o número de orden de producción,
+     * de la más reciente.
+     */
     @EntityGraph(attributePaths = {"item", "bodega", "pedidoDetalle", "pedidoDetalle.pedido",
-            "pedidoDetalle.estadoActual"})
-    @Query("""
-            SELECT r FROM ReservaInventario r JOIN r.item i JOIN r.pedidoDetalle d JOIN d.pedido p
+            "pedidoDetalle.estadoActual", "ordenProducto", "ordenProducto.orden", "ordenProducto.item"})
+    @Query(value = """
+            SELECT r FROM ReservaInventario r JOIN r.item i LEFT JOIN r.pedidoDetalle d LEFT JOIN d.pedido p
+                LEFT JOIN r.ordenProducto op LEFT JOIN op.orden o
             WHERE :texto = '' OR i.codigo LIKE CONCAT('%', :texto, '%') OR i.descripcion LIKE CONCAT('%', :texto, '%')
-               OR p.numeroPedido LIKE CONCAT('%', :texto, '%')
-            ORDER BY r.fecha DESC, r.id DESC""")
+               OR p.numeroPedido LIKE CONCAT('%', :texto, '%') OR o.numero LIKE CONCAT('%', :texto, '%')
+            ORDER BY r.fecha DESC, r.id DESC""",
+            countQuery = """
+            SELECT COUNT(r) FROM ReservaInventario r JOIN r.item i LEFT JOIN r.pedidoDetalle d LEFT JOIN d.pedido p
+                LEFT JOIN r.ordenProducto op LEFT JOIN op.orden o
+            WHERE :texto = '' OR i.codigo LIKE CONCAT('%', :texto, '%') OR i.descripcion LIKE CONCAT('%', :texto, '%')
+               OR p.numeroPedido LIKE CONCAT('%', :texto, '%') OR o.numero LIKE CONCAT('%', :texto, '%')""")
     Page<ReservaInventario> buscar(@Param("texto") String texto, Pageable pageable);
 
     /** Sincronización: las líneas que desaparecieron de FileMaker dejan de reservar. */

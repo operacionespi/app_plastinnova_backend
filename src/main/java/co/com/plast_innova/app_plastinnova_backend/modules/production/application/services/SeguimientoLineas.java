@@ -114,7 +114,7 @@ class SeguimientoLineas {
             }
             int parte = Math.min(linea.pendiente(), restante);
             if (parte > 0) {
-                reservas.comprometerProduccion(detalle, producto.getItem(), parte, usuario);
+                reservas.comprometerProduccion(detalle, producto.getItem(), producto.getBodegaDestino(), parte, usuario);
                 linea.setCantidadRecibida(linea.getCantidadRecibida() + parte);
                 restante -= parte;
             }

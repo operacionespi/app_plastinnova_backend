@@ -33,7 +33,8 @@ import java.security.Principal;
 @RequestMapping("/api/v1")
 @RequiredArgsConstructor
 @Tag(name = "Reservas de inventario",
-        description = "Producto terminado de la bodega de producto terminado comprometido por los pedidos.")
+        description = "Inventario comprometido por los pedidos (producto terminado) y las órdenes de producción "
+                + "(componentes).")
 public class ReservaInventarioController {
 
     private static final int TAMANO_MAXIMO_PAGINA = 100;
@@ -70,7 +71,8 @@ public class ReservaInventarioController {
     }
 
     @Operation(summary = "Reservar para una línea",
-            description = "Deja comprometida la cantidad indicada (reemplaza la anterior); 0 la libera.")
+            description = "Deja comprometida la cantidad indicada (reemplaza la anterior) en la bodega indicada; sin "
+                    + "bodega, en la de su reserva o la de producto terminado de su tipo. 0 la libera.")
     @ApiResponses(value = {
             @ApiResponse(responseCode = "200", description = "Reserva actualizada"),
             @ApiResponse(responseCode = "404", description = "El pedido o la línea no existen",
@@ -83,11 +85,12 @@ public class ReservaInventarioController {
     public ReservasPedidoDTO reservar(@PathVariable Long id, @PathVariable Long detalleId,
                                       @Valid @RequestBody ReservaRequestDTO request,
                                       @Parameter(hidden = true) Principal principal) {
-        return reservaService.reservar(id, detalleId, request.cantidad(), principal.getName());
+        return reservaService.reservar(id, detalleId, request.cantidad(), request.bodega(), principal.getName());
     }
 
     @Operation(summary = "Reservas vigentes",
-            description = "De la más reciente; el texto filtra por ítem (código o descripción) o número de pedido.")
+            description = "De la más reciente; el texto filtra por ítem (código o descripción), número de pedido o de "
+                    + "orden de producción.")
     @GetMapping("/inventario/reservas")
     @PreAuthorize("hasAuthority('inventario:ver')")
     public PagedModel<ReservaDTO> listar(@RequestParam(defaultValue = "") String texto,

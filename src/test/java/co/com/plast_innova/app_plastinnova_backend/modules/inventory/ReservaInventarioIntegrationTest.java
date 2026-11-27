@@ -48,16 +48,19 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Producto terminado comprometido por los pedidos en 1A001, contra SQL Server real. Lista: IT-PT1 = 2 × LAM/IT
- * (1A001) + 0.5 kg RESINA-IT (1A013).
+ * Producto terminado comprometido por los pedidos, contra SQL Server real: las líneas nacionales en 1P004 y las
+ * internacionales en 1P003, salvo que se elija otra bodega. Lista: IT-PT1 = 2 × LAM/IT (1A001) + 0.5 kg RESINA-IT
+ * (1A013).
  */
 @SpringBootTest
 class ReservaInventarioIntegrationTest extends PruebaIntegracion {
 
     private static final String BODEGAS = """
             f150_id,f150_descripcion,f150_descripcion_corta
-            1A001,Almacen PT,AlmacenPT
+            1A001,Almacen semiterminado,Almacen1
             1A013,Almacen de resina,Almacen13
+            1P003,Despacho internacional,DespInt
+            1P004,Despacho nacional,DespNal
             """;
     private static final String ITEMS = """
             f120_id,f120_referencia,f120_descripcion,f120_id_tipo_inv_serv,f120_id_unidad_inventario
@@ -91,8 +94,8 @@ class ReservaInventarioIntegrationTest extends PruebaIntegracion {
         limpiar();
         cargaListaService.cargar(BODEGAS.getBytes(StandardCharsets.UTF_8), ITEMS.getBytes(StandardCharsets.UTF_8),
                 LISTA.getBytes(StandardCharsets.UTF_8), USUARIO);
-        a1 = slotService.crear(new SlotRequestDTO(bodega("1A001"), "A-01", null, null)).id();
-        a2 = slotService.crear(new SlotRequestDTO(bodega("1A001"), "A-02", null, null)).id();
+        a1 = slotService.crear(new SlotRequestDTO(bodega("1P004"), "A-01", null, null)).id();
+        a2 = slotService.crear(new SlotRequestDTO(bodega("1P004"), "A-02", null, null)).id();
         otraBodega = slotService.crear(new SlotRequestDTO(bodega("1A013"), "R-01", null, null)).id();
         jdbc.update("INSERT INTO Cliente (filemaker_id, razon_social) VALUES ('IT Cliente', 'IT Cliente')");
         jdbc.update("INSERT INTO Producto (filemaker_id, sku, nombre) VALUES ('IT-PT1', 'IT-PT1', 'IT-PT1')");
@@ -111,7 +114,7 @@ class ReservaInventarioIntegrationTest extends PruebaIntegracion {
 
     @Test
     void comprometerReservaLoLibreDeLaBodegaSinPasarDeLoSolicitado() {
-        // 10 en 1A001 repartidas en dos slots; las 100 de otra bodega no cuentan
+        // 10 en 1P004 repartidas en dos slots; las 100 de otra bodega no cuentan
         mover(ENTRADA, null, a1, "6");
         mover(ENTRADA, null, a2, "4");
         mover(ENTRADA, null, otraBodega, "100");
@@ -122,7 +125,8 @@ class ReservaInventarioIntegrationTest extends PruebaIntegracion {
         long l2 = linea(p2, 1, "IT-PT1", 5);
 
         ReservasPedidoDTO r1 = reservaService.comprometer(p1, USUARIO);
-        assertEquals("1A001", r1.bodega());
+        assertEquals("1P004", r1.lineas().getFirst().bodega());
+        assertEquals("1P003", r1.bodegaInternacional());
         ReservaLineaDTO linea1 = r1.lineas().getFirst();
         assertEquals(new BigDecimal("8"), linea1.reservada());
         assertEquals(new BigDecimal("10"), linea1.existencia());
@@ -139,17 +143,17 @@ class ReservaInventarioIntegrationTest extends PruebaIntegracion {
         assertEquals(new BigDecimal("2"), r2.lineas().getFirst().maximoReservable());
         assertEquals(EstadoCompromiso.PARCIAL, r2.estado());
         BusinessRuleException sinLibre = assertThrows(BusinessRuleException.class,
-                () -> reservaService.reservar(p2, l2, new BigDecimal("3"), USUARIO));
-        assertTrue(sinLibre.getMessage().contains("Solo hay 2 de IT-PT1 libres en 1A001"), sinLibre.getMessage());
-        assertThrows(BusinessRuleException.class, () -> reservaService.reservar(p1, l1, new BigDecimal("9"), USUARIO));
+                () -> reservaService.reservar(p2, l2, new BigDecimal("3"), null, USUARIO));
+        assertTrue(sinLibre.getMessage().contains("Solo hay 2 de IT-PT1 libres en 1P004"), sinLibre.getMessage());
+        assertThrows(BusinessRuleException.class, () -> reservaService.reservar(p1, l1, new BigDecimal("9"), null, USUARIO));
 
         // Al bajar la reserva del primero, el segundo puede completar la suya
-        reservaService.reservar(p1, l1, new BigDecimal("5"), USUARIO);
+        reservaService.reservar(p1, l1, new BigDecimal("5"), null, USUARIO);
         assertEquals(EstadoCompromiso.COMPROMETIDO, reservaService.comprometer(p2, USUARIO).estado());
 
         // Las salidas y traslados a otra bodega no pueden tomar lo comprometido; los traslados internos sí se hacen
         BusinessRuleException comprometidas = assertThrows(BusinessRuleException.class, () -> mover(SALIDA, a1, null, "1"));
-        assertTrue(comprometidas.getMessage().contains("Hay 10 de IT-PT1 comprometidas para pedidos en 1A001"),
+        assertTrue(comprometidas.getMessage().contains("Hay 10 de IT-PT1 comprometidas para pedidos u órdenes en 1P004"),
                 comprometidas.getMessage());
         assertThrows(BusinessRuleException.class, () -> mover(TRASLADO, a1, otraBodega, "1"));
         mover(TRASLADO, a1, a2, "6");
@@ -177,8 +181,8 @@ class ReservaInventarioIntegrationTest extends PruebaIntegracion {
         long l1 = linea(p1, 1, "IT-PT1", 10);
         long p2 = pedido("IT-P2");
         long l2 = linea(p2, 1, "IT-PT1", 5);
-        reservaService.reservar(p1, l1, new BigDecimal("9"), USUARIO);
-        reservaService.reservar(p2, l2, new BigDecimal("1"), USUARIO);
+        reservaService.reservar(p1, l1, new BigDecimal("9"), null, USUARIO);
+        reservaService.reservar(p2, l2, new BigDecimal("1"), null, USUARIO);
 
         // Entrega 7 piezas: salen del slot con más saldo primero; quedan 2 comprometidas para las 3 que faltan
         RemisionDTO remision = entregar(p1, l1, 7);
@@ -196,7 +200,7 @@ class ReservaInventarioIntegrationTest extends PruebaIntegracion {
 
         // Lo que falta no puede tomar la unidad comprometida para el otro pedido
         BusinessRuleException sinProducto = assertThrows(BusinessRuleException.class, () -> entregar(p1, l1, 3));
-        assertTrue(sinProducto.getMessage().contains("solo hay 2 disponibles en 1A001"), sinProducto.getMessage());
+        assertTrue(sinProducto.getMessage().contains("solo hay 2 disponibles en 1P004"), sinProducto.getMessage());
 
         // No sale: lo comprometido vuelve a quedar libre y completa la entrega
         pedidoService.marcarNoSale(l2, new JustificacionRequestDTO("Cliente canceló la referencia"), USUARIO);
@@ -277,6 +281,44 @@ class ReservaInventarioIntegrationTest extends PruebaIntegracion {
         assertEquals(new BigDecimal("4"), reservaService.reservasPedido(p1).lineas().getFirst().libre());
     }
 
+    @Test
+    void cadaLineaReservaEnLaBodegaDeSuTipoOEnLaQueSeElija() {
+        int internacional = slotService.crear(new SlotRequestDTO(bodega("1P003"), "I-01", null, null)).id();
+        int sobreproduccion = slotService.crear(new SlotRequestDTO(bodega("1A013"), "S-01", null, null)).id();
+        mover(ENTRADA, null, a1, "5");
+        mover(ENTRADA, null, internacional, "3");
+        mover(ENTRADA, null, sobreproduccion, "4");
+        long p1 = pedido("IT-P1");
+        long nacional = linea(p1, 1, "IT-PT1", 4);
+        long exportacion = linea(p1, 2, "IT-PT1", 6);
+        jdbc.update("UPDATE Pedido_Detalle SET tipo_alistamiento = 'INTERNACIONAL' WHERE id = ?", exportacion);
+
+        // Cada línea toma de la bodega de su tipo: 4 de 1P004 y solo 3 de 1P003
+        ReservasPedidoDTO r = reservaService.comprometer(p1, USUARIO);
+        assertEquals("1P004", r.lineas().get(0).bodega());
+        assertEquals(new BigDecimal("4"), r.lineas().get(0).reservada());
+        assertEquals("1P003", r.lineas().get(1).bodega());
+        assertEquals(new BigDecimal("3"), r.lineas().get(1).reservada());
+
+        // Elegir otra bodega mueve toda la reserva de la línea: una sola reserva, en una sola bodega
+        r = reservaService.reservar(p1, exportacion, new BigDecimal("4"), "1A013", USUARIO);
+        assertEquals("1A013", r.lineas().get(1).bodega());
+        assertEquals(new BigDecimal("4"), r.lineas().get(1).reservada());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM Reserva_Inventario WHERE pedido_detalle_id = ?",
+                Integer.class, exportacion));
+        BusinessRuleException sinLibre = assertThrows(BusinessRuleException.class,
+                () -> reservaService.reservar(p1, exportacion, new BigDecimal("5"), "1A013", USUARIO));
+        assertTrue(sinLibre.getMessage().contains("libres en 1A013"), sinLibre.getMessage());
+        // Sin bodega se queda en la de su reserva
+        assertEquals("1A013", reservaService.reservar(p1, exportacion, new BigDecimal("2"), null, USUARIO)
+                .lineas().get(1).bodega());
+
+        // La remisión sale de la bodega de la reserva
+        entregar(p1, exportacion, 2);
+        assertEquals(new BigDecimal("2"), inventarioService.libre(item("IT-PT1"), bodega("1A013")).stripTrailingZeros());
+        assertEquals(new BigDecimal("3"), inventarioService.libre(item("IT-PT1"), bodega("1P003")).stripTrailingZeros());
+    }
+
     private RemisionDTO entregar(long pedidoId, long detalleId, int cantidad) {
         return remisionService.emitir(pedidoId, new RemisionRequestDTO(null, null, null,
                 List.of(new LineaRemisionRequestDTO(detalleId, cantidad))), USUARIO);
@@ -316,6 +358,10 @@ class ReservaInventarioIntegrationTest extends PruebaIntegracion {
 
     private int slot(String codigo) {
         return jdbc.queryForObject("SELECT id FROM Slot WHERE codigo = ?", Integer.class, codigo);
+    }
+
+    private int item(String codigo) {
+        return jdbc.queryForObject("SELECT id FROM Item WHERE codigo = ?", Integer.class, codigo);
     }
 
     private int bodega(String codigo) {

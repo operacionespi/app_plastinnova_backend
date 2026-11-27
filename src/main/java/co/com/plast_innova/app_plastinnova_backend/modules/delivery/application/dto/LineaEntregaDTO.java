@@ -15,9 +15,11 @@ public record LineaEntregaDTO(
         Integer cantidadSolicitada,
         Integer cantidadEntregada,
         Integer cantidadPorEntregar,
-        /** Comprometido para la línea en la bodega de producto terminado. */
+        /** Bodega de donde sale: la de su reserva o, sin reserva, la de producto terminado de su tipo. */
+        String bodega,
+        /** Comprometido para la línea en su bodega. */
         BigDecimal reservada,
-        /** Libre en la bodega (sin lo comprometido por todos los pedidos). */
+        /** Libre en la bodega (sin lo comprometido por todos los pedidos y órdenes). */
         BigDecimal libre,
         /** Lo máximo que puede entregar ahora una remisión. */
         Integer maximoEntregable,
