@@ -7,16 +7,15 @@ import jakarta.validation.constraints.Size;
 
 import java.util.List;
 
-/** Usuario nuevo: la contraseña temporal la genera el sistema. */
+/**
+ * Usuario nuevo: la contraseña temporal la genera el sistema. El nombre no se pide: es del empleado que se enlace a la
+ * cuenta (dbo.Empleados, V23); mientras no tenga, se muestra el correo.
+ */
 public record UsuarioCreacionRequestDTO(
         @NotBlank(message = "El correo es obligatorio")
         @Email(message = "El correo no es válido")
         @Size(max = 150, message = "El correo no puede pasar de 150 caracteres")
         String email,
-
-        @NotBlank(message = "El nombre es obligatorio")
-        @Size(max = 150, message = "El nombre no puede pasar de 150 caracteres")
-        String nombreCompleto,
 
         @NotEmpty(message = "Asigne al menos un rol")
         List<String> roles

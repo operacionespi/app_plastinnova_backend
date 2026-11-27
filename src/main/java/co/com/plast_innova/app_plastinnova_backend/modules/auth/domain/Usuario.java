@@ -11,7 +11,9 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.JoinTable;
 import jakarta.persistence.ManyToMany;
 import jakarta.persistence.Table;
+import lombok.AccessLevel;
 import lombok.EqualsAndHashCode;
+import org.hibernate.annotations.Formula;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -39,7 +41,13 @@ public class Usuario extends EntidadAuditable {
     @Column(name = "password_hash", nullable = false, length = 255)
     private String passwordHash;
 
-    @Column(name = "nombre_completo", nullable = false, length = 150)
+    /**
+     * Nombre del empleado enlazado a la cuenta (dbo.Empleados.id_usuario, único). Desde V23 el nombre es del empleado,
+     * no de la cuenta: se lee aquí y lo administra la app de Ahorro y Préstamo. Sin empleado, el correo.
+     */
+    @Formula("COALESCE((SELECT CONCAT(emp.nombres, ' ', emp.apellidos) FROM dbo.Empleados emp"
+            + " WHERE emp.id_usuario = id), email)")
+    @Setter(AccessLevel.NONE)
     private String nombreCompleto;
 
     @Column(name = "activo", nullable = false)
@@ -60,4 +68,9 @@ public class Usuario extends EntidadAuditable {
             inverseJoinColumns = @JoinColumn(name = "rol_id")
     )
     private Set<Rol> roles = new HashSet<>();
+
+    /** Recién creada la cuenta la fórmula aún no se ha leído: no tiene empleado, así que su nombre es el correo. */
+    public String getNombreCompleto() {
+        return nombreCompleto != null ? nombreCompleto : email;
+    }
 }

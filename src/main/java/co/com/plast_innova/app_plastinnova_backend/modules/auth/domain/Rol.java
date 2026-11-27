@@ -26,6 +26,17 @@ import java.util.Set;
 @EqualsAndHashCode(onlyExplicitlyIncluded = true)
 public class Rol {
 
+    /**
+     * Roles de la app de Pedidos. dbo.Rol es compartida (V23): también tiene los de Ahorro y Préstamo (GERENTE,
+     * GESTOR, ...) y los de Inventario TI (Administrador, Técnico TI, ...). Pedidos solo muestra y asigna estos, y no
+     * toca los de las otras apps. ADMIN es el mismo en todas.
+     */
+    public static final Set<String> CODIGOS_PEDIDOS = Set.of("ADMIN", "COORDINADOR", "SUPERVISOR", "OPERADOR", "GERENCIA");
+
+    public boolean esDePedidos() {
+        return CODIGOS_PEDIDOS.contains(codigo);
+    }
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     @EqualsAndHashCode.Include

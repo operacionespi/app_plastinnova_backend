@@ -563,10 +563,10 @@ class ApiSeguridadIntegrationTest extends PruebaIntegracion {
     void elUsuarioNuevoEntraConContrasenaTemporalYSinPermisosHastaCambiarla() throws Exception {
         String creado = mvc.perform(conToken(post("/api/v1/usuarios"), ADMIN)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\": \"IT-Nuevo@Test.local\", \"nombreCompleto\": \" Nora  Nueva \", \"roles\": [\"SUPERVISOR\"]}"))
+                        .content("{\"email\": \"IT-Nuevo@Test.local\", \"roles\": [\"SUPERVISOR\"]}"))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.usuario.email").value("it-nuevo@test.local"))
-                .andExpect(jsonPath("$.usuario.nombreCompleto").value("Nora Nueva"))
+                .andExpect(jsonPath("$.usuario.nombreCompleto").value("it-nuevo@test.local")) // sin empleado: el correo
                 .andExpect(jsonPath("$.usuario.debeCambiarContrasena").value(true))
                 .andReturn().getResponse().getContentAsString();
         String temporal = JsonPath.read(creado, "$.contrasenaTemporal");
@@ -574,10 +574,10 @@ class ApiSeguridadIntegrationTest extends PruebaIntegracion {
 
         // Correo repetido (sin importar mayúsculas) y roles inexistentes
         mvc.perform(conToken(post("/api/v1/usuarios"), ADMIN).contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\": \"it-NUEVO@test.local\", \"nombreCompleto\": \"Otra\", \"roles\": [\"OPERADOR\"]}"))
+                        .content("{\"email\": \"it-NUEVO@test.local\", \"roles\": [\"OPERADOR\"]}"))
                 .andExpect(status().isConflict());
         mvc.perform(conToken(post("/api/v1/usuarios"), ADMIN).contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\": \"it-otro@test.local\", \"nombreCompleto\": \"Otro\", \"roles\": [\"JEFE\"]}"))
+                        .content("{\"email\": \"it-otro@test.local\", \"roles\": [\"JEFE\"]}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.detail").value("Roles inexistentes: JEFE."));
 
@@ -651,24 +651,35 @@ class ApiSeguridadIntegrationTest extends PruebaIntegracion {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.detail").value("No puede desactivar su propio usuario."));
         mvc.perform(conToken(put("/api/v1/usuarios/{id}", adminId), ADMIN).contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"nombreCompleto\": \"Admin\", \"roles\": [\"COORDINADOR\"]}"))
+                        .content("{\"roles\": [\"COORDINADOR\"]}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.detail").value("No puede quitarse su propio rol de Administrador."));
         mvc.perform(conToken(post("/api/v1/usuarios/{id}/contrasena-temporal", adminId), ADMIN))
                 .andExpect(status().isConflict());
 
-        // Roles de otro usuario: aplican desde su siguiente petición
+        // Roles de otro usuario: aplican desde su siguiente petición. Pedidos no ve, no asigna ni quita los roles de las
+        // otras apps (dbo.Rol es compartida, V23)
+        jdbc.update("""
+                INSERT INTO Usuario_Rol (usuario_id, rol_id)
+                SELECT ?, r.id FROM Rol r WHERE r.codigo = 'GERENTE'""", operadorId);
+        mvc.perform(conToken(put("/api/v1/usuarios/{id}", operadorId), ADMIN).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"roles\": [\"OPERADOR\", \"GERENTE\"]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value("Roles inexistentes: GERENTE."));
         String sesionOperador = token(OPERADOR);
         mvc.perform(conToken(put("/api/v1/usuarios/{id}", operadorId), ADMIN).contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"nombreCompleto\": \"Olga Operadora\", \"roles\": [\"OPERADOR\", \"SUPERVISOR\"]}"))
+                        .content("{\"roles\": [\"OPERADOR\", \"SUPERVISOR\"]}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.roles", contains("OPERADOR", "SUPERVISOR")));
         mvc.perform(get("/api/v1/auth/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + sesionOperador))
-                .andExpect(jsonPath("$.nombreCompleto").value("Olga Operadora"))
+                .andExpect(jsonPath("$.nombreCompleto").value(OPERADOR))
                 .andExpect(jsonPath("$.permisos", hasItem("detalle:no-sale")));
         assertEquals(1, numero("""
                 SELECT COUNT(*) FROM Auditoria_Log WHERE tabla_afectada = 'Usuario' AND campo_modificado = 'roles'
                   AND valor_anterior = 'OPERADOR' AND valor_nuevo = 'OPERADOR, SUPERVISOR'"""));
+        assertEquals(1, numero("""
+                SELECT COUNT(*) FROM Usuario_Rol ur JOIN Rol r ON r.id = ur.rol_id
+                WHERE ur.usuario_id = %d AND r.codigo = 'GERENTE'""".formatted(operadorId)));
     }
 
     // ------------------------------------------------------------------ reglas de negocio y validación
@@ -832,8 +843,8 @@ class ApiSeguridadIntegrationTest extends PruebaIntegracion {
     // ------------------------------------------------------------------ datos de prueba
 
     private void usuario(String email, String rol, boolean activo) {
-        jdbc.update("INSERT INTO Usuario (email, password_hash, nombre_completo, activo) VALUES (?, ?, ?, ?)",
-                email, passwordEncoder.encode(CLAVE), email, activo);
+        jdbc.update("INSERT INTO Usuario (email, password_hash, activo) VALUES (?, ?, ?)",
+                email, passwordEncoder.encode(CLAVE), activo);
         jdbc.update("""
                 INSERT INTO Usuario_Rol (usuario_id, rol_id)
                 SELECT u.id, r.id FROM Usuario u CROSS JOIN Rol r WHERE u.email = ? AND r.codigo = ?""", email, rol);

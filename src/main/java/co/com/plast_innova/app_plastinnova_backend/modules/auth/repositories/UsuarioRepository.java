@@ -20,7 +20,9 @@ public interface UsuarioRepository extends JpaRepository<Usuario, Integer> {
 
     // ------------------------------------------------------------------ gestión de usuarios (administrador)
 
-    @Query("SELECT DISTINCT u FROM Usuario u LEFT JOIN FETCH u.roles ORDER BY u.nombreCompleto, u.id")
+    // Sin ORDER BY por nombre: es una fórmula (subconsulta a Empleados) y SQL Server no la admite junto a DISTINCT;
+    // el servicio ordena
+    @Query("SELECT DISTINCT u FROM Usuario u LEFT JOIN FETCH u.roles")
     List<Usuario> findAllConRoles();
 
     @Query("SELECT u FROM Usuario u LEFT JOIN FETCH u.roles WHERE u.id = :id")

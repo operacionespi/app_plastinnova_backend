@@ -148,19 +148,23 @@ public class KpiRepository {
     public List<KpiProduccionOperadorDTO> produccionPorOperador(RangoFechas rango, Integer usuarioId) {
         MapSqlParameterSource params = rango(rango).addValue("usuario", usuarioId, Types.INTEGER);
         return jdbc.query("""
-                SELECT u.id AS usuario_id, u.nombre_completo, e.id AS estado_id, e.nombre AS estado,
+                SELECT u.id AS usuario_id, n.nombre_completo, e.id AS estado_id, e.nombre AS estado,
                        COUNT(*) AS movimientos,
                        COUNT(DISTINCT h.pedido_detalle_id) AS lineas,
                        COALESCE(SUM(CAST(h.cantidad_procesada AS BIGINT)), 0) AS piezas
                 FROM Historial_Estado_Detalle h
                 JOIN Usuario u ON u.id = h.usuario_id
+                -- El nombre es del empleado enlazado a la cuenta (V23); sin empleado, el correo
+                LEFT JOIN Empleados emp ON emp.id_usuario = u.id
+                CROSS APPLY (SELECT CASE WHEN emp.id_empleado IS NULL THEN u.email
+                                         ELSE CONCAT(emp.nombres, ' ', emp.apellidos) END AS nombre_completo) n
                 JOIN Estado_Detalle e ON e.id = h.estado_id
                 WHERE h.origen = 'USUARIO'
                   AND h.tipo = 'CAMBIO_ESTADO' -- las correcciones de cantidad no son producción
                   AND h.fecha_cambio >= :desde AND h.fecha_cambio < :hasta
                   AND (:usuario IS NULL OR h.usuario_id = :usuario)
-                GROUP BY u.id, u.nombre_completo, e.id, e.nombre, e.orden_logico
-                ORDER BY u.nombre_completo, e.orden_logico
+                GROUP BY u.id, n.nombre_completo, e.id, e.nombre, e.orden_logico
+                ORDER BY n.nombre_completo, e.orden_logico
                 OPTION (RECOMPILE) -- el filtro opcional por usuario no debe fijar un plan genérico
                 """, params,
                 (rs, i) -> new KpiProduccionOperadorDTO(rs.getInt("usuario_id"), rs.getString("nombre_completo"),

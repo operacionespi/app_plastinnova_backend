@@ -23,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.security.SecureRandom;
 import java.text.Normalizer;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -63,6 +64,8 @@ public class GestionUsuariosService {
                 .filter(u -> buscado == null
                         || sinTildes(u.getNombreCompleto()).contains(buscado)
                         || sinTildes(u.getEmail()).contains(buscado))
+                .sorted(Comparator.comparing((Usuario u) -> sinTildes(u.getNombreCompleto()))
+                        .thenComparing(Usuario::getId))
                 .map(GestionUsuariosService::dto)
                 .toList();
     }
@@ -75,6 +78,7 @@ public class GestionUsuariosService {
     @Transactional(readOnly = true)
     public List<RolResponseDTO> listarRoles() {
         return rolRepository.findAllByOrderByIdAsc().stream()
+                .filter(Rol::esDePedidos)
                 .map(r -> new RolResponseDTO(r.getCodigo(), r.getDescripcion()))
                 .toList();
     }
@@ -88,7 +92,6 @@ public class GestionUsuariosService {
         String temporal = contrasenaTemporal();
         Usuario usuario = new Usuario();
         usuario.setEmail(email);
-        usuario.setNombreCompleto(Texto.limpiar(request.nombreCompleto()));
         usuario.setPasswordHash(passwordEncoder.encode(temporal));
         usuario.setDebeCambiarContrasena(true);
         usuario.setRoles(roles(request.roles()));
@@ -110,16 +113,15 @@ public class GestionUsuariosService {
             validarOtroAdministrador(usuario);
         }
 
-        String nombre = Texto.limpiar(request.nombreCompleto());
-        if (!nombre.equals(usuario.getNombreCompleto())) {
-            auditar(usuario, "nombre_completo", usuario.getNombreCompleto(), nombre, emailAdministrador);
-            usuario.setNombreCompleto(nombre);
-        }
         String rolesAntes = codigos(usuario.getRoles());
         String rolesDespues = codigos(nuevos);
         if (!rolesAntes.equals(rolesDespues)) {
             auditar(usuario, "roles", rolesAntes, rolesDespues, emailAdministrador);
-            usuario.setRoles(nuevos);
+            // Los roles de las otras apps (Ahorro y Préstamo, Inventario) se conservan
+            Set<Rol> roles = usuario.getRoles().stream().filter(r -> !r.esDePedidos())
+                    .collect(Collectors.toCollection(HashSet::new));
+            roles.addAll(nuevos);
+            usuario.setRoles(roles);
         }
         return dto(usuario);
     }
@@ -177,9 +179,10 @@ public class GestionUsuariosService {
                 .orElseThrow(() -> new ResourceNotFoundException("El usuario " + id + " no existe."));
     }
 
+    /** Solo roles de Pedidos: los de las otras apps cuentan como inexistentes aquí. */
     private Set<Rol> roles(List<String> codigos) {
         Set<String> pedidos = codigos.stream().filter(Objects::nonNull).map(String::trim).collect(Collectors.toSet());
-        List<Rol> encontrados = rolRepository.findByCodigoIn(pedidos);
+        List<Rol> encontrados = rolRepository.findByCodigoIn(pedidos).stream().filter(Rol::esDePedidos).toList();
         if (encontrados.size() != pedidos.size()) {
             Set<String> existentes = encontrados.stream().map(Rol::getCodigo).collect(Collectors.toSet());
             throw new SolicitudInvalidaException("Roles inexistentes: "
@@ -228,8 +231,10 @@ public class GestionUsuariosService {
         return roles.stream().anyMatch(r -> codigo.equals(r.getCodigo()));
     }
 
+    /** Solo los de Pedidos: con ellos se compara y se audita el cambio. */
     private static String codigos(Set<Rol> roles) {
-        return String.join(", ", roles.stream().map(Rol::getCodigo).collect(Collectors.toCollection(TreeSet::new)));
+        return String.join(", ", roles.stream().filter(Rol::esDePedidos).map(Rol::getCodigo)
+                .collect(Collectors.toCollection(TreeSet::new)));
     }
 
     private static String sinTildes(String texto) {
@@ -239,7 +244,7 @@ public class GestionUsuariosService {
 
     static UsuarioResponseDTO dto(Usuario u) {
         return new UsuarioResponseDTO(u.getId(), u.getEmail(), u.getNombreCompleto(), Boolean.TRUE.equals(u.getActivo()),
-                u.getRoles().stream().map(Rol::getCodigo).sorted().toList(),
+                u.getRoles().stream().filter(Rol::esDePedidos).map(Rol::getCodigo).sorted().toList(),
                 Boolean.TRUE.equals(u.getDebeCambiarContrasena()), u.getFechaCreacion());
     }
 }
