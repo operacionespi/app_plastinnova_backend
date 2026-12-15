@@ -35,7 +35,9 @@ public class CuentaService {
                 // Igual que CustomUserDetails: con contraseña temporal no tiene permisos
                 temporal ? List.of() : usuario.getRoles().stream().flatMap(r -> r.getPermisos().stream())
                         .map(Permiso::getCodigo).distinct().sorted().toList(),
-                temporal);
+                temporal,
+                usuario.getBodegas().stream().map(b -> b.getCodigo()).sorted().toList(),
+                AlcanceBodegasService.de(usuario).ninguna());
     }
 
     /** Los tokens ya emitidos siguen vigentes hasta que expiran (JWT sin estado). */

@@ -31,7 +31,8 @@ public class Rol {
      * GESTOR, ...) y los de Inventario TI (Administrador, Técnico TI, ...). Pedidos solo muestra y asigna estos, y no
      * toca los de las otras apps. ADMIN es el mismo en todas.
      */
-    public static final Set<String> CODIGOS_PEDIDOS = Set.of("ADMIN", "COORDINADOR", "SUPERVISOR", "OPERADOR", "GERENCIA");
+    public static final Set<String> CODIGOS_PEDIDOS = Set.of("ADMIN", "COORDINADOR", "SUPERVISOR", "OPERADOR", "GERENCIA",
+            "ALMACENISTA");
 
     public boolean esDePedidos() {
         return CODIGOS_PEDIDOS.contains(codigo);

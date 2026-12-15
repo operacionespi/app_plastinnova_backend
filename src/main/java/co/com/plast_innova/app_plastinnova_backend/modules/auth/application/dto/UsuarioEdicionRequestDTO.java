@@ -10,5 +10,8 @@ import java.util.List;
  */
 public record UsuarioEdicionRequestDTO(
         @NotEmpty(message = "Asigne al menos un rol")
-        List<String> roles
+        List<String> roles,
+
+        /** Almacenes y fábricas que atiende (ids); vacío o ausente: ninguna asignada. */
+        List<Integer> bodegas
 ) {}

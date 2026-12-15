@@ -22,6 +22,7 @@ import java.util.List;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -90,8 +91,9 @@ class ApiSeguridadIntegrationTest extends PruebaIntegracion {
                 "Pedido", "Cliente", "Producto")) {
             jdbc.update("DELETE FROM " + tabla);
         }
-        // Usuario_Rol se borra en cascada
+        // Usuario_Rol y Usuario_Bodega se borran en cascada
         jdbc.update("DELETE FROM Usuario WHERE email LIKE 'it-%@test.local'");
+        jdbc.update("DELETE FROM Bodega WHERE codigo LIKE 'IT-%'");
         jdbc.update("DELETE FROM Estado_Pedido WHERE codigo LIKE 'IT[_]%'");
     }
 
@@ -574,7 +576,59 @@ class ApiSeguridadIntegrationTest extends PruebaIntegracion {
         mvc.perform(conToken(get("/api/v1/usuarios").param("texto", "inactivo").param("incluirInactivos", "true"), ADMIN))
                 .andExpect(jsonPath("$", hasSize(1)));
         mvc.perform(conToken(get("/api/v1/usuarios/roles"), ADMIN))
-                .andExpect(jsonPath("$[*].codigo", contains("ADMIN", "COORDINADOR", "SUPERVISOR", "OPERADOR", "GERENCIA")));
+                .andExpect(jsonPath("$[*].codigo", contains("ADMIN", "COORDINADOR", "SUPERVISOR", "OPERADOR", "GERENCIA",
+                        "ALMACENISTA")));
+    }
+
+    @Test
+    void elAlmacenistaAtiendeLasBodegasQueLeAsignan() throws Exception {
+        jdbc.update("INSERT INTO Bodega (codigo, descripcion, tipo) VALUES ('IT-ALM', 'IT almacén', 'ALMACEN'), "
+                + "('IT-PT', 'IT producto terminado', 'PRODUCTO_TERMINADO')");
+        int almacen = (int) numero("SELECT id FROM Bodega WHERE codigo = 'IT-ALM'");
+        int terminado = (int) numero("SELECT id FROM Bodega WHERE codigo = 'IT-PT'");
+        long operadorId = numero("SELECT id FROM Usuario WHERE email = '" + OPERADOR + "'");
+
+        // Solo almacenes y fábricas se asignan
+        mvc.perform(conToken(get("/api/v1/usuarios/bodegas"), ADMIN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].codigo", hasItem("IT-ALM")))
+                .andExpect(jsonPath("$[*].codigo", not(hasItem("IT-PT"))));
+        mvc.perform(conToken(get("/api/v1/usuarios/bodegas"), SUPERVISOR)).andExpect(status().isForbidden());
+        mvc.perform(conToken(put("/api/v1/usuarios/{id}", operadorId), ADMIN).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"roles\": [\"ALMACENISTA\"], \"bodegas\": [%d]}".formatted(terminado)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value("Solo se asignan almacenes y fábricas; no lo son: IT-PT."));
+
+        // Almacenista sin bodegas: no ve ninguna solicitud
+        mvc.perform(conToken(put("/api/v1/usuarios/{id}", operadorId), ADMIN).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"roles\": [\"ALMACENISTA\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.bodegas", hasSize(0)));
+        mvc.perform(conToken(get("/api/v1/auth/me"), OPERADOR))
+                .andExpect(jsonPath("$.sinBodegas").value(true))
+                .andExpect(jsonPath("$.permisos", contains("inventario:mover", "inventario:ver", "material:ver",
+                        "produccion:ver", "solicitud:despachar")));
+        mvc.perform(conToken(get("/api/v1/solicitudes-material"), OPERADOR))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.page.totalElements").value(0));
+        mvc.perform(conToken(post("/api/v1/ordenes-produccion/{id}/solicitudes", 1), OPERADOR))
+                .andExpect(status().isForbidden());
+        mvc.perform(conToken(post("/api/v1/solicitudes-material/{id}/recepcion", 1), OPERADOR))
+                .andExpect(status().isForbidden());
+
+        // Con su almacén
+        mvc.perform(conToken(put("/api/v1/usuarios/{id}", operadorId), ADMIN).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"roles\": [\"ALMACENISTA\"], \"bodegas\": [%d]}".formatted(almacen)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.bodegas[*].codigo", contains("IT-ALM")));
+        mvc.perform(conToken(get("/api/v1/auth/me"), OPERADOR))
+                .andExpect(jsonPath("$.sinBodegas").value(false))
+                .andExpect(jsonPath("$.bodegas", contains("IT-ALM")));
+        mvc.perform(conToken(post("/api/v1/solicitudes-material/{id}/despacho", -1), OPERADOR))
+                .andExpect(status().isNotFound());
+        assertEquals(1, numero("""
+                SELECT COUNT(*) FROM Auditoria_Log WHERE tabla_afectada = 'Usuario' AND campo_modificado = 'bodegas'
+                  AND valor_anterior = '' AND valor_nuevo = 'IT-ALM'"""));
     }
 
     @Test

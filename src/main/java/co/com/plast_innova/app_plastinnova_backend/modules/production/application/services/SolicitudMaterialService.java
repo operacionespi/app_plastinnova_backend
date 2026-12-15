@@ -1,5 +1,7 @@
 package co.com.plast_innova.app_plastinnova_backend.modules.production.application.services;
 
+import co.com.plast_innova.app_plastinnova_backend.modules.auth.application.services.AlcanceBodegas;
+import co.com.plast_innova.app_plastinnova_backend.modules.auth.application.services.AlcanceBodegasService;
 import co.com.plast_innova.app_plastinnova_backend.modules.inventory.application.dto.BodegaDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.inventory.application.services.AlmacenProductoTerminado;
 import co.com.plast_innova.app_plastinnova_backend.modules.inventory.application.services.InventarioService;
@@ -31,6 +33,7 @@ import co.com.plast_innova.app_plastinnova_backend.shared.exception.BusinessRule
 import co.com.plast_innova.app_plastinnova_backend.shared.exception.ResourceNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -56,6 +59,9 @@ import java.util.Map;
  *   <li><b>Anular</b>: solo pendiente; también al liberar los componentes o cerrarse la orden.</li>
  * </ul>
  * La solicitud se bloquea antes que los ítems del inventario, y los ítems en orden de id.
+ * <p>
+ * Bodegas por usuario (V29, {@link AlcanceBodegas}): quien tiene bodegas asignadas ve solo las solicitudes que salen
+ * de ellas o llegan a ellas, despacha solo desde sus almacenes y confirma solo en sus fábricas.
  */
 @Service
 @RequiredArgsConstructor
@@ -70,20 +76,38 @@ public class SolicitudMaterialService {
     private final InventarioService inventario;
     private final AlmacenProductoTerminado almacen;
     private final ReservaComponentesService reservasComponentes;
+    private final AlcanceBodegasService alcanceBodegas;
 
-    /** Bandeja: de la más antigua a la más reciente, por estados, almacén de origen y fábrica. */
+    /**
+     * Bandeja: de la más antigua a la más reciente, por estados, almacén de origen y fábrica; solo las de las bodegas
+     * del usuario.
+     */
     @Transactional(readOnly = true)
     public Page<SolicitudMaterialDTO> listar(String texto, Collection<EstadoSolicitudMaterial> estados, Integer origenId,
-                                             Integer fabricaId, Pageable pageable) {
+                                             Integer fabricaId, Pageable pageable, String usuario) {
+        AlcanceBodegas alcance = alcanceBodegas.de(usuario);
+        if (alcance.ninguna()) {
+            return Page.empty(pageable);
+        }
         boolean todos = estados == null || estados.isEmpty();
         return solicitudRepository.buscar(texto == null ? "" : texto.strip(), todos,
-                todos ? List.of(EstadoSolicitudMaterial.values()) : estados, origenId, fabricaId, pageable)
+                todos ? List.of(EstadoSolicitudMaterial.values()) : estados, origenId, fabricaId,
+                alcance.todas(), alcance.todas() ? List.of(0) : alcance.ids(), pageable)
                 .map(s -> dto(s, false));
     }
 
-    /** Pendiente, con los saldos de cada componente en los slots del almacén. */
+    /** Pendiente, con los saldos de cada componente en los slots del almacén. De otras bodegas: no existe. */
     @Transactional(readOnly = true)
-    public SolicitudMaterialDTO obtener(Long id) {
+    public SolicitudMaterialDTO obtener(Long id, String usuario) {
+        SolicitudMaterial solicitud = detalle(id);
+        AlcanceBodegas alcance = alcanceBodegas.de(usuario);
+        if (!alcance.incluye(solicitud.getBodegaOrigen()) && !alcance.incluye(solicitud.getFabrica())) {
+            throw noExiste(id);
+        }
+        return dto(solicitud, true);
+    }
+
+    private SolicitudMaterialDTO obtener(Long id) {
         return dto(detalle(id), true);
     }
 
@@ -162,6 +186,7 @@ public class SolicitudMaterialService {
     @Transactional
     public SolicitudMaterialDTO despachar(Long id, DespachoSolicitudRequestDTO request, String usuario) {
         SolicitudMaterial solicitud = bloquear(id);
+        exigirBodega(usuario, solicitud.getBodegaOrigen(), solicitud, "despachar");
         exigirEstado(solicitud, EstadoSolicitudMaterial.PENDIENTE, "despachar");
         OrdenProduccion orden = solicitud.getOrden();
         if (!orden.estaAbierta()) {
@@ -216,6 +241,7 @@ public class SolicitudMaterialService {
     @Transactional
     public SolicitudMaterialDTO recibir(Long id, String usuario) {
         SolicitudMaterial solicitud = bloquear(id);
+        exigirBodega(usuario, solicitud.getFabrica(), solicitud, "recibir");
         exigirEstado(solicitud, EstadoSolicitudMaterial.DESPACHADA, "recibir");
         solicitud.setEstado(EstadoSolicitudMaterial.RECIBIDA);
         solicitud.setUsuarioRecepcion(usuario);
@@ -287,6 +313,18 @@ public class SolicitudMaterialService {
         return preferidos;
     }
 
+    /** Despacha desde sus almacenes y recibe en sus fábricas. */
+    private void exigirBodega(String usuario, Bodega bodega, SolicitudMaterial solicitud, String accion) {
+        if (!alcanceBodegas.de(usuario).incluye(bodega)) {
+            throw new AccessDeniedException("No atiende " + bodega.getCodigo() + ": no puede " + accion + " "
+                    + solicitud.getNumero() + ".");
+        }
+    }
+
+    private static ResourceNotFoundException noExiste(Long id) {
+        return new ResourceNotFoundException("La solicitud de material " + id + " no existe.");
+    }
+
     private static void exigirEstado(SolicitudMaterial solicitud, EstadoSolicitudMaterial estado, String accion) {
         if (solicitud.getEstado() != estado) {
             throw new BusinessRuleException("La solicitud " + solicitud.getNumero() + " está "
@@ -305,14 +343,12 @@ public class SolicitudMaterialService {
     }
 
     private SolicitudMaterial bloquear(Long id) {
-        solicitudRepository.bloquear(id)
-                .orElseThrow(() -> new ResourceNotFoundException("La solicitud de material " + id + " no existe."));
+        solicitudRepository.bloquear(id).orElseThrow(() -> noExiste(id));
         return detalle(id);
     }
 
     private SolicitudMaterial detalle(Long id) {
-        return solicitudRepository.findDetalleById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("La solicitud de material " + id + " no existe."));
+        return solicitudRepository.findDetalleById(id).orElseThrow(() -> noExiste(id));
     }
 
     private SolicitudMaterialDTO dto(SolicitudMaterial s, boolean conSaldos) {

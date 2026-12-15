@@ -1,5 +1,6 @@
 package co.com.plast_innova.app_plastinnova_backend.modules.auth.domain;
 
+import co.com.plast_innova.app_plastinnova_backend.modules.material.domain.Bodega;
 import co.com.plast_innova.app_plastinnova_backend.shared.domain.EntidadAuditable;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -68,6 +69,18 @@ public class Usuario extends EntidadAuditable {
             inverseJoinColumns = @JoinColumn(name = "rol_id")
     )
     private Set<Rol> roles = new HashSet<>();
+
+    /**
+     * Almacenes y fábricas que atiende (V29): con alguna, solo ve y opera las solicitudes de material que salen de ellas o
+     * llegan a ellas. Ver {@code AlcanceBodegas}.
+     */
+    @ManyToMany(fetch = FetchType.LAZY)
+    @JoinTable(
+            name = "Usuario_Bodega",
+            joinColumns = @JoinColumn(name = "usuario_id"),
+            inverseJoinColumns = @JoinColumn(name = "bodega_id")
+    )
+    private Set<Bodega> bodegas = new HashSet<>();
 
     /** Recién creada la cuenta la fórmula aún no se ha leído: no tiene empleado, así que su nombre es el correo. */
     public String getNombreCompleto() {

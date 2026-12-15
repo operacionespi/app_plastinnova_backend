@@ -9,6 +9,10 @@ import co.com.plast_innova.app_plastinnova_backend.modules.auth.domain.Rol;
 import co.com.plast_innova.app_plastinnova_backend.modules.auth.domain.Usuario;
 import co.com.plast_innova.app_plastinnova_backend.modules.auth.repositories.RolRepository;
 import co.com.plast_innova.app_plastinnova_backend.modules.auth.repositories.UsuarioRepository;
+import co.com.plast_innova.app_plastinnova_backend.modules.inventory.application.dto.BodegaDTO;
+import co.com.plast_innova.app_plastinnova_backend.modules.material.domain.Bodega;
+import co.com.plast_innova.app_plastinnova_backend.modules.material.domain.TipoBodega;
+import co.com.plast_innova.app_plastinnova_backend.modules.material.repositories.BodegaRepository;
 import co.com.plast_innova.app_plastinnova_backend.shared.domain.AuditoriaLog;
 import co.com.plast_innova.app_plastinnova_backend.shared.domain.FechaUtc;
 import co.com.plast_innova.app_plastinnova_backend.shared.domain.Texto;
@@ -40,6 +44,7 @@ import java.util.stream.Collectors;
  *   <li>Restablecer la contraseña o desactivar cierra las sesiones abiertas del usuario.</li>
  *   <li>El administrador no se desactiva ni se quita su propio rol, y siempre queda al menos un administrador activo.</li>
  *   <li>Cada cambio queda en Auditoria_Log (sin contraseñas).</li>
+ *   <li>Las bodegas que atiende (V29) son almacenes o fábricas: limitan su bandeja de solicitudes de material.</li>
  * </ul>
  */
 @Service
@@ -53,6 +58,7 @@ public class GestionUsuariosService {
 
     private final UsuarioRepository usuarioRepository;
     private final RolRepository rolRepository;
+    private final BodegaRepository bodegaRepository;
     private final AuditoriaLogRepository auditoriaRepository;
     private final PasswordEncoder passwordEncoder;
 
@@ -83,6 +89,13 @@ public class GestionUsuariosService {
                 .toList();
     }
 
+    /** Las que se pueden asignar a un usuario: almacenes y fábricas, por código. */
+    @Transactional(readOnly = true)
+    public List<BodegaDTO> listarBodegas() {
+        return bodegaRepository.findAllByOrderByCodigoAsc().stream().filter(GestionUsuariosService::asignable)
+                .map(BodegaDTO::de).toList();
+    }
+
     @Transactional
     public ContrasenaTemporalResponseDTO crear(UsuarioCreacionRequestDTO request, String emailAdministrador) {
         String email = request.email().trim().toLowerCase(Locale.ROOT);
@@ -95,9 +108,13 @@ public class GestionUsuariosService {
         usuario.setPasswordHash(passwordEncoder.encode(temporal));
         usuario.setDebeCambiarContrasena(true);
         usuario.setRoles(roles(request.roles()));
+        usuario.setBodegas(bodegas(request.bodegas()));
         usuarioRepository.save(usuario);
 
         auditar(usuario, "creacion", null, email + " · " + codigos(usuario.getRoles()), emailAdministrador);
+        if (!usuario.getBodegas().isEmpty()) {
+            auditar(usuario, "bodegas", null, codigosBodegas(usuario.getBodegas()), emailAdministrador);
+        }
         return new ContrasenaTemporalResponseDTO(dto(usuario), temporal);
     }
 
@@ -122,6 +139,14 @@ public class GestionUsuariosService {
                     .collect(Collectors.toCollection(HashSet::new));
             roles.addAll(nuevos);
             usuario.setRoles(roles);
+        }
+
+        Set<Bodega> bodegas = bodegas(request.bodegas());
+        String bodegasAntes = codigosBodegas(usuario.getBodegas());
+        String bodegasDespues = codigosBodegas(bodegas);
+        if (!bodegasAntes.equals(bodegasDespues)) {
+            auditar(usuario, "bodegas", bodegasAntes, bodegasDespues, emailAdministrador);
+            usuario.setBodegas(bodegas);
         }
         return dto(usuario);
     }
@@ -191,6 +216,35 @@ public class GestionUsuariosService {
         return new HashSet<>(encontrados);
     }
 
+    /** Solo almacenes y fábricas: son las que atienden solicitudes de material. */
+    private Set<Bodega> bodegas(List<Integer> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return new HashSet<>();
+        }
+        Set<Integer> pedidas = ids.stream().filter(Objects::nonNull).collect(Collectors.toSet());
+        List<Bodega> encontradas = bodegaRepository.findAllById(pedidas);
+        if (encontradas.size() != pedidas.size()) {
+            Set<Integer> existentes = encontradas.stream().map(Bodega::getId).collect(Collectors.toSet());
+            throw new SolicitudInvalidaException("Bodegas inexistentes: " + pedidas.stream()
+                    .filter(i -> !existentes.contains(i)).sorted().map(String::valueOf)
+                    .collect(Collectors.joining(", ")) + ".");
+        }
+        List<String> otras = encontradas.stream().filter(b -> !asignable(b)).map(Bodega::getCodigo).sorted().toList();
+        if (!otras.isEmpty()) {
+            throw new SolicitudInvalidaException("Solo se asignan almacenes y fábricas; no lo son: "
+                    + String.join(", ", otras) + ".");
+        }
+        return new HashSet<>(encontradas);
+    }
+
+    private static boolean asignable(Bodega bodega) {
+        return bodega.getTipo() == TipoBodega.ALMACEN || bodega.getTipo() == TipoBodega.FABRICA;
+    }
+
+    private static String codigosBodegas(Set<Bodega> bodegas) {
+        return String.join(", ", bodegas.stream().map(Bodega::getCodigo).collect(Collectors.toCollection(TreeSet::new)));
+    }
+
     private void validarOtroAdministrador(Usuario usuario) {
         if (usuarioRepository.contarOtrosAdministradoresActivos(usuario.getId()) == 0) {
             throw new BusinessRuleException(usuario.getNombreCompleto()
@@ -245,6 +299,7 @@ public class GestionUsuariosService {
     static UsuarioResponseDTO dto(Usuario u) {
         return new UsuarioResponseDTO(u.getId(), u.getEmail(), u.getNombreCompleto(), Boolean.TRUE.equals(u.getActivo()),
                 u.getRoles().stream().filter(Rol::esDePedidos).map(Rol::getCodigo).sorted().toList(),
-                Boolean.TRUE.equals(u.getDebeCambiarContrasena()), u.getFechaCreacion());
+                Boolean.TRUE.equals(u.getDebeCambiarContrasena()), u.getFechaCreacion(),
+                u.getBodegas().stream().sorted(Comparator.comparing(Bodega::getCodigo)).map(BodegaDTO::de).toList());
     }
 }

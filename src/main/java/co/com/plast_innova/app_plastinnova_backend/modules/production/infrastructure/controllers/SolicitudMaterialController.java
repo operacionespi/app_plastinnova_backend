@@ -45,7 +45,8 @@ public class SolicitudMaterialController {
     @Operation(summary = "Solicitudes de material",
             description = "De la más antigua. El estado se puede repetir; el texto filtra por número de solicitud, de "
                     + "orden o código de componente; origenId por almacén que despacha y fabricaId por fábrica que "
-                    + "recibe.")
+                    + "recibe. Quien tiene bodegas asignadas ve solo las que salen de ellas o llegan a ellas; un almacenista "
+                    + "sin bodegas, ninguna.")
     @GetMapping
     @PreAuthorize(VER)
     public PagedModel<SolicitudMaterialDTO> listar(@RequestParam(defaultValue = "") String texto,
@@ -53,22 +54,24 @@ public class SolicitudMaterialController {
                                                    @RequestParam(required = false) Integer origenId,
                                                    @RequestParam(required = false) Integer fabricaId,
                                                    @RequestParam(defaultValue = "0") int pagina,
-                                                   @RequestParam(defaultValue = "25") int tamano) {
+                                                   @RequestParam(defaultValue = "25") int tamano,
+                                                   @Parameter(hidden = true) Principal principal) {
         PageRequest pageable = PageRequest.of(Math.max(pagina, 0), Math.clamp(tamano, 1, TAMANO_MAXIMO_PAGINA));
-        return new PagedModel<>(solicitudService.listar(texto, estado, origenId, fabricaId, pageable));
+        return new PagedModel<>(solicitudService.listar(texto, estado, origenId, fabricaId, pageable,
+                principal.getName()));
     }
 
     @Operation(summary = "Detalle de la solicitud",
             description = "Pendiente: con los saldos de cada componente en los slots del almacén que despacha.")
     @ApiResponses(value = {
             @ApiResponse(responseCode = "200", description = "La solicitud"),
-            @ApiResponse(responseCode = "404", description = "La solicitud no existe",
+            @ApiResponse(responseCode = "404", description = "La solicitud no existe o no es de sus bodegas",
                     content = @Content(schema = @Schema(implementation = ProblemDetail.class)))
     })
     @GetMapping("/{id}")
     @PreAuthorize(VER)
-    public SolicitudMaterialDTO obtener(@PathVariable Long id) {
-        return solicitudService.obtener(id);
+    public SolicitudMaterialDTO obtener(@PathVariable Long id, @Parameter(hidden = true) Principal principal) {
+        return solicitudService.obtener(id, principal.getName());
     }
 
     @Operation(summary = "Despachar la solicitud",
@@ -76,6 +79,8 @@ public class SolicitudMaterialController {
                     + "reserva de la orden pasa a la fábrica. Opcional: el slot de donde sale primero cada línea.")
     @ApiResponses(value = {
             @ApiResponse(responseCode = "200", description = "Solicitud despachada"),
+            @ApiResponse(responseCode = "403", description = "El almacén de origen no es de sus bodegas",
+                    content = @Content(schema = @Schema(implementation = ProblemDetail.class))),
             @ApiResponse(responseCode = "409", description = "No está pendiente, la orden se cerró o no alcanzan las "
                     + "existencias del almacén",
                     content = @Content(schema = @Schema(implementation = ProblemDetail.class)))
@@ -88,7 +93,8 @@ public class SolicitudMaterialController {
         return solicitudService.despachar(id, request, principal.getName());
     }
 
-    @Operation(summary = "Confirmar recepción", description = "La fábrica confirma que le llegó lo despachado.")
+    @Operation(summary = "Confirmar recepción", description = "La fábrica confirma que le llegó lo despachado. Con "
+            + "bodegas asignadas, solo en sus fábricas (403).")
     @PostMapping("/{id}/recepcion")
     @PreAuthorize("hasAuthority('solicitud:recibir')")
     public SolicitudMaterialDTO recibir(@PathVariable Long id, @Parameter(hidden = true) Principal principal) {

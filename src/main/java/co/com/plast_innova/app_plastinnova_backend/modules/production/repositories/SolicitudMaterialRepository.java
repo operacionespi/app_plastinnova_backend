@@ -50,13 +50,15 @@ public interface SolicitudMaterialRepository extends JpaRepository<SolicitudMate
 
     /**
      * De la más antigua a la más reciente (la fila del almacén). El texto filtra por número de solicitud, de orden o
-     * código de un componente; las bodegas, por almacén de origen o fábrica de destino.
+     * código de un componente; las bodegas, por almacén de origen o fábrica de destino. Sin todasBodegas, solo las que salen
+     * de alguna de las bodegas o llegan a ella (no vacía).
      */
     @Query(value = """
             SELECT s FROM SolicitudMaterial s
             WHERE (:todos = true OR s.estado IN :estados)
               AND (:origenId IS NULL OR s.bodegaOrigen.id = :origenId)
               AND (:fabricaId IS NULL OR s.fabrica.id = :fabricaId)
+              AND (:todasBodegas = true OR s.bodegaOrigen.id IN :bodegas OR s.fabrica.id IN :bodegas)
               AND (:texto = '' OR s.numero LIKE CONCAT('%', :texto, '%') OR s.orden.numero LIKE CONCAT('%', :texto, '%')
                    OR EXISTS (SELECT 1 FROM SolicitudMaterialLinea l WHERE l.solicitud = s
                               AND l.item.codigo LIKE CONCAT('%', :texto, '%')))
@@ -66,11 +68,13 @@ public interface SolicitudMaterialRepository extends JpaRepository<SolicitudMate
             WHERE (:todos = true OR s.estado IN :estados)
               AND (:origenId IS NULL OR s.bodegaOrigen.id = :origenId)
               AND (:fabricaId IS NULL OR s.fabrica.id = :fabricaId)
+              AND (:todasBodegas = true OR s.bodegaOrigen.id IN :bodegas OR s.fabrica.id IN :bodegas)
               AND (:texto = '' OR s.numero LIKE CONCAT('%', :texto, '%') OR s.orden.numero LIKE CONCAT('%', :texto, '%')
                    OR EXISTS (SELECT 1 FROM SolicitudMaterialLinea l WHERE l.solicitud = s
                               AND l.item.codigo LIKE CONCAT('%', :texto, '%')))""")
     Page<SolicitudMaterial> buscar(@Param("texto") String texto, @Param("todos") boolean todos,
                                    @Param("estados") Collection<EstadoSolicitudMaterial> estados,
                                    @Param("origenId") Integer origenId, @Param("fabricaId") Integer fabricaId,
-                                   Pageable pageable);
+                                   @Param("todasBodegas") boolean todasBodegas,
+                                   @Param("bodegas") Collection<Integer> bodegas, Pageable pageable);
 }

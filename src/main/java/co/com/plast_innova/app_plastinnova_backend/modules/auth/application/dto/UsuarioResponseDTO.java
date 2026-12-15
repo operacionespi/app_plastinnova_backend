@@ -1,5 +1,7 @@
 package co.com.plast_innova.app_plastinnova_backend.modules.auth.application.dto;
 
+import co.com.plast_innova.app_plastinnova_backend.modules.inventory.application.dto.BodegaDTO;
+
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -9,6 +11,7 @@ import java.util.List;
  * @param roles                 códigos de rol, ej. SUPERVISOR
  * @param debeCambiarContrasena tiene una contraseña temporal que aún no cambia
  * @param fechaCreacion         UTC
+ * @param bodegas               almacenes y fábricas que atiende (V29), por código
  */
 public record UsuarioResponseDTO(
         Integer id,
@@ -17,5 +20,6 @@ public record UsuarioResponseDTO(
         boolean activo,
         List<String> roles,
         boolean debeCambiarContrasena,
-        LocalDateTime fechaCreacion
+        LocalDateTime fechaCreacion,
+        List<BodegaDTO> bodegas
 ) {}

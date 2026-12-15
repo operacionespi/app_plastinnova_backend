@@ -40,6 +40,7 @@ import co.com.plast_innova.app_plastinnova_backend.modules.production.domain.Est
 import co.com.plast_innova.app_plastinnova_backend.modules.production.domain.TipoEntregaProceso;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.domain.TipoHistorialOrden;
 import co.com.plast_innova.app_plastinnova_backend.shared.exception.BusinessRuleException;
+import co.com.plast_innova.app_plastinnova_backend.shared.exception.ResourceNotFoundException;
 import co.com.plast_innova.app_plastinnova_backend.support.PruebaIntegracion;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -47,6 +48,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.math.BigDecimal;
@@ -89,6 +91,9 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
             2,IT-PT1,RESINA-IT,0.5,,1A013
             """;
     private static final String USUARIO = "admin@plast-innova.com.co";
+    private static final String ALMACENISTA_SIN_BODEGAS = "it-almacenista-sin@plast-innova.com.co";
+    private static final String ALMACENISTA = "it-almacenista@plast-innova.com.co";
+    private static final String OPERADOR_FABRICA = "it-operador@plast-innova.com.co";
 
     @Autowired private CargaListaMaterialesService cargaListaService;
     @Autowired private SlotService slotService;
@@ -122,6 +127,8 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
 
     @AfterEach
     void limpiar() {
+        jdbc.update("DELETE FROM Usuario_Bodega");
+        jdbc.update("DELETE FROM Usuario WHERE email LIKE 'it-%'");
         for (String tabla : List.of("Reserva_Inventario", "Movimiento_Inventario", "Solicitud_Material_Linea",
                 "Solicitud_Material", "Remision_Linea", "Remision",
                 "Entrega_Proceso", "Historial_Orden_Produccion", "Orden_Produccion_Linea", "Orden_Produccion_Etapa",
@@ -240,7 +247,7 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
 
         // El almacén despacha completo: las láminas y su reserva pasan a la fábrica
         long lineaLaminas = laminas.lineas().getFirst().id();
-        assertEquals(new BigDecimal("20"), solicitudService.obtener(laminas.id()).lineas().getFirst().saldos()
+        assertEquals(new BigDecimal("20"), solicitudService.obtener(laminas.id(), USUARIO).lineas().getFirst().saldos()
                 .getFirst().cantidad());
         assertThrows(BusinessRuleException.class, () -> solicitudService.recibir(laminas.id(), USUARIO));
         BusinessRuleException otroSlot = assertThrows(BusinessRuleException.class, () -> solicitudService.despachar(
@@ -266,13 +273,31 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
         BusinessRuleException sinResina = assertThrows(BusinessRuleException.class,
                 () -> entregar(orden.id(), pt1.id(), "SOLICITADO", "EN_ENSAMBLE", 1, null));
         assertTrue(sinResina.getMessage().contains("RESINA-IT en 1F001"), sinResina.getMessage());
-        solicitudService.despachar(resina.id(), null, USUARIO);
-        assertEquals(EstadoSolicitudMaterial.RECIBIDA, solicitudService.recibir(laminas.id(), USUARIO).estado());
+
+        // Bodegas por usuario: el almacenista sin bodegas no ve nada; con 1A013 solo la resina, que despacha. El
+        // operador de 1F001 ve las dos y confirma la recepción; el almacenista no, la fábrica no es suya
+        usuario(ALMACENISTA_SIN_BODEGAS, "ALMACENISTA");
+        usuario(ALMACENISTA, "ALMACENISTA", "1A013");
+        usuario(OPERADOR_FABRICA, "OPERADOR", "1F001");
+        assertEquals(0, solicitudService.listar("", null, null, null, PageRequest.of(0, 10),
+                ALMACENISTA_SIN_BODEGAS).getTotalElements());
+        assertEquals(List.of(resina.numero()), numeros(ALMACENISTA));
+        assertEquals(List.of(laminas.numero(), resina.numero()), numeros(OPERADOR_FABRICA));
+        assertEquals(2, solicitudService.listar("", null, null, null, PageRequest.of(0, 10), USUARIO)
+                .getTotalElements());
+        assertThrows(ResourceNotFoundException.class, () -> solicitudService.obtener(laminas.id(), ALMACENISTA));
+        assertEquals(resina.numero(), solicitudService.obtener(resina.id(), ALMACENISTA).numero());
+        assertThrows(AccessDeniedException.class, () -> solicitudService.despachar(resina.id(), null,
+                OPERADOR_FABRICA));
+        assertThrows(AccessDeniedException.class, () -> solicitudService.recibir(laminas.id(), ALMACENISTA));
+        solicitudService.despachar(resina.id(), null, ALMACENISTA);
+        assertEquals(EstadoSolicitudMaterial.RECIBIDA, solicitudService.recibir(laminas.id(), OPERADOR_FABRICA)
+                .estado());
         assertEquals(1, solicitudService.listar("", List.of(EstadoSolicitudMaterial.RECIBIDA), bodega("1A001"), null,
-                PageRequest.of(0, 10)).getTotalElements());
+                PageRequest.of(0, 10), USUARIO).getTotalElements());
         assertEquals(List.of(resina.numero()), solicitudService.listar(orden.numero(),
-                List.of(EstadoSolicitudMaterial.DESPACHADA), null, f1, PageRequest.of(0, 10)).getContent().stream()
-                .map(SolicitudMaterialDTO::numero).toList());
+                List.of(EstadoSolicitudMaterial.DESPACHADA), null, f1, PageRequest.of(0, 10), USUARIO).getContent()
+                .stream().map(SolicitudMaterialDTO::numero).toList());
 
         // Entregas parciales: cada línea toma las piezas más avanzadas que quedan y va en la más atrasada. Al salir
         // del primer proceso las piezas consumen sus componentes en la fábrica
@@ -605,4 +630,25 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
     private int bodega(String codigo) {
         return jdbc.queryForObject("SELECT id FROM Bodega WHERE codigo = ?", Integer.class, codigo);
     }
+
+    /** Usuario con un rol y las bodegas que atiende. */
+    private void usuario(String email, String rol, String... bodegas) {
+        jdbc.update("INSERT INTO Usuario (email, password_hash, activo) VALUES (?, 'x', 1)", email);
+        jdbc.update("""
+                INSERT INTO Usuario_Rol (usuario_id, rol_id)
+                SELECT u.id, r.id FROM Usuario u CROSS JOIN Rol r WHERE u.email = ? AND r.codigo = ?""", email, rol);
+        for (String bodega : bodegas) {
+            jdbc.update("""
+                    INSERT INTO Usuario_Bodega (usuario_id, bodega_id)
+                    SELECT u.id, b.id FROM Usuario u CROSS JOIN Bodega b WHERE u.email = ? AND b.codigo = ?""",
+                    email, bodega);
+        }
+    }
+
+    /** Números de la bandeja del usuario, de la más antigua. */
+    private List<String> numeros(String usuario) {
+        return solicitudService.listar("", null, null, null, PageRequest.of(0, 10), usuario).getContent().stream()
+                .map(SolicitudMaterialDTO::numero).toList();
+    }
+
 }
