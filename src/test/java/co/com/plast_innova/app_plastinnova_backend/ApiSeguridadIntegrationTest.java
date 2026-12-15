@@ -773,6 +773,40 @@ class ApiSeguridadIntegrationTest extends PruebaIntegracion {
     }
 
     @Test
+    void variosPedidosSeSolicitanDeUnaVezYLosQueNoPuedenSeInforman() throws Exception {
+        jdbc.update("""
+                INSERT INTO Pedido (filemaker_id, numero_pedido, cliente_id, estado_actual_id, fecha_creacion_fm)
+                SELECT 'IT-2', 'IT-2', c.id, e.id, SYSUTCDATETIME()
+                FROM Cliente c CROSS JOIN Estado_Pedido e WHERE c.filemaker_id = 'IT Cliente' AND e.codigo = 'SOLICITADO'""");
+        long yaSolicitado = numero("SELECT id FROM Pedido WHERE filemaker_id = 'IT-2'");
+        String cuerpo = "{\"pedidoIds\": [%d, %d, %d, -1], \"observaciones\": \"Lote\"}"
+                .formatted(pedidoId, yaSolicitado, pedidoId);
+
+        mvc.perform(conToken(post("/api/v1/pedidos/solicitud"), OPERADOR)
+                        .contentType(MediaType.APPLICATION_JSON).content(cuerpo))
+                .andExpect(status().isForbidden());
+        mvc.perform(conToken(post("/api/v1/pedidos/solicitud"), ADMIN)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"pedidoIds\": []}"))
+                .andExpect(status().isBadRequest());
+
+        // El repetido cuenta una vez; el que ya está en Solicitado y el que no existe no detienen a los demás
+        mvc.perform(conToken(post("/api/v1/pedidos/solicitud"), ADMIN)
+                        .contentType(MediaType.APPLICATION_JSON).content(cuerpo))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.solicitados", contains("IT-1")))
+                .andExpect(jsonPath("$.rechazados", hasSize(2)))
+                .andExpect(jsonPath("$.rechazados[0].numeroPedido").value("IT-2"))
+                .andExpect(jsonPath("$.rechazados[0].motivo").value("Ya se encuentra en el estado Solicitado."))
+                .andExpect(jsonPath("$.rechazados[1].pedidoId").value(-1))
+                .andExpect(jsonPath("$.rechazados[1].numeroPedido").doesNotExist());
+        mvc.perform(conToken(get("/api/v1/pedidos/{id}/historial", pedidoId), ADMIN))
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].estado.codigo").value("SOLICITADO"))
+                .andExpect(jsonPath("$[0].usuarioEmail").value(ADMIN))
+                .andExpect(jsonPath("$[0].observaciones").value("Lote"));
+    }
+
+    @Test
     void losErroresSeRespondenComoProblemDetail() throws Exception {
         // 409: transición no configurada
         mvc.perform(conToken(put("/api/v1/pedidos/{id}/estado", pedidoId), ADMIN)
