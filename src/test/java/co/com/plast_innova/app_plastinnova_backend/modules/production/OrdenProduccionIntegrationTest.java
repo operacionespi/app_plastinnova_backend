@@ -16,23 +16,29 @@ import co.com.plast_innova.app_plastinnova_backend.modules.production.applicatio
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.BajaProcesoRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.CantidadProductoRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.ComponenteOrdenDTO;
+import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.DespachoSolicitudRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.EntregaProcesoRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.EtapaProductoDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.LineaOrdenDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.OrdenProduccionDTO;
+import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.OrdenProduccionResumenDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.OrdenProduccionRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.ProductoOrdenDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.ProductoOrdenRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.PasoRutaRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.ProcesosFabricaRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.RutaProduccionRequestDTO;
+import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.SolicitudMaterialDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.VinculoLineaRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.services.EntregaProcesoService;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.services.OrdenProduccionService;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.services.FabricaService;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.services.RutaProduccionService;
+import co.com.plast_innova.app_plastinnova_backend.modules.production.application.services.SolicitudMaterialService;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.domain.EstadoOrdenProduccion;
+import co.com.plast_innova.app_plastinnova_backend.modules.production.domain.EstadoSolicitudMaterial;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.domain.TipoEntregaProceso;
+import co.com.plast_innova.app_plastinnova_backend.modules.production.domain.TipoHistorialOrden;
 import co.com.plast_innova.app_plastinnova_backend.shared.exception.BusinessRuleException;
 import co.com.plast_innova.app_plastinnova_backend.support.PruebaIntegracion;
 import org.junit.jupiter.api.AfterEach;
@@ -57,7 +63,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Órdenes de producción contra SQL Server real. Lista: IT-PT1 = 2 × LAM/IT (1A001) + 0.5 kg RESINA-IT (1A013);
  * IT-PT2 no tiene componentes y sigue la ruta «Sin resina». El producto terminado de las líneas nacionales entra a
- * 1P004.
+ * 1P004. La fábrica 1F001 hace los procesos de las rutas y consume los componentes en el primer paso.
  */
 @SpringBootTest
 class OrdenProduccionIntegrationTest extends PruebaIntegracion {
@@ -92,6 +98,7 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
     @Autowired private EntregaProcesoService entregaService;
     @Autowired private RutaProduccionService rutaService;
     @Autowired private FabricaService fabricaService;
+    @Autowired private SolicitudMaterialService solicitudService;
     @Autowired private PedidoService pedidoService;
     @Autowired private JdbcTemplate jdbc;
 
@@ -115,7 +122,8 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
 
     @AfterEach
     void limpiar() {
-        for (String tabla : List.of("Reserva_Inventario", "Movimiento_Inventario", "Remision_Linea", "Remision",
+        for (String tabla : List.of("Reserva_Inventario", "Movimiento_Inventario", "Solicitud_Material_Linea",
+                "Solicitud_Material", "Remision_Linea", "Remision",
                 "Entrega_Proceso", "Historial_Orden_Produccion", "Orden_Produccion_Linea", "Orden_Produccion_Etapa",
                 "Orden_Produccion_Producto", "Orden_Produccion", "Item_Ruta", "Ruta_Produccion_Etapa", "Fabrica_Proceso",
                 "Ruta_Produccion", "Historial_Estado_Detalle",
@@ -130,12 +138,11 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
         mover("LAM/IT", a1, "20");
         mover("RESINA-IT", r1, "2");
         mover("IT-PT1", pt, "1");
-        int f1 = bodega("1F001");
-        fabricaService.asignarProcesos(f1, new ProcesosFabricaRequestDTO(
-                List.of(estado("SOLICITADO"), estado("EN_ENSAMBLE"), estado("CALIDAD"))));
+        int f1 = fabrica();
         rutaService.asignar(rutaService.crear(new RutaProduccionRequestDTO("Sin resina", null,
                 List.of(paso("SOLICITADO", f1), paso("EN_ENSAMBLE", f1), paso("CALIDAD", f1)), null)).id(),
                 new AsignacionItemsRequestDTO(List.of("IT-PT2")));
+        rutaCompleta(f1);
         long p1 = pedido("IT-P1");
         long l1 = linea(p1, 1, "IT-PT1", 6);
         long l2 = linea(p1, 2, "IT-PT2", 4);
@@ -161,6 +168,7 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
         ProductoOrdenDTO pt1 = producto(orden, "IT-PT1");
         ProductoOrdenDTO pt2 = producto(orden, "IT-PT2");
         assertEquals(Map.of("SOLICITADO", 10, "EN_ENSAMBLE", 0, "RESINA", 0, "CALIDAD", 0), piezas(pt1));
+        assertEquals("1F001", pt1.fabricaConsumo());
         assertEquals(List.of("SOLICITADO", "EN_ENSAMBLE", "CALIDAD"),
                 pt2.etapas().stream().map(e -> e.etapa().codigo()).toList());
         assertEquals("Sin resina", pt2.ruta());
@@ -177,6 +185,44 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
         assertTrue(ordenService.lineasPendientes("IT-P", PageRequest.of(0, 20)).getContent().stream()
                 .noneMatch(l -> l.detalleId().equals(l1)));
 
+        // Programada: sin todos los componentes reservados no inicia ni admite entregas
+        assertEquals(EstadoOrdenProduccion.PROGRAMADA, orden.estado());
+        assertFalse(orden.componentesReservados());
+        BusinessRuleException sinIniciar = assertThrows(BusinessRuleException.class,
+                () -> entregar(orden.id(), pt1.id(), "SOLICITADO", "EN_ENSAMBLE", 1, null));
+        assertTrue(sinIniciar.getMessage().contains("está programada"), sinIniciar.getMessage());
+        BusinessRuleException incompleta = assertThrows(BusinessRuleException.class,
+                () -> ordenService.iniciarProduccion(orden.id(), USUARIO));
+        assertTrue(incompleta.getMessage().contains("IT-PT1 · RESINA-IT en 1A013: faltan 5"), incompleta.getMessage());
+
+        // Programada ya puede pedir lo reservado: solo las láminas, para la fábrica del primer paso
+        OrdenProduccionDTO conSolicitud = ordenService.solicitarMaterial(orden.id(), USUARIO);
+        assertEquals(1, conSolicitud.solicitudes().size());
+        SolicitudMaterialDTO laminas = conSolicitud.solicitudes().getFirst();
+        assertTrue(laminas.numero().matches("SOL-\\d{6}"), laminas.numero());
+        assertEquals(EstadoSolicitudMaterial.PENDIENTE, laminas.estado());
+        assertEquals("1A001", laminas.bodegaOrigen().codigo());
+        assertEquals("1F001", laminas.fabrica().codigo());
+        assertEquals(List.of("LAM/IT"), laminas.lineas().stream().map(l -> l.itemCodigo()).toList());
+        assertEquals(new BigDecimal("20"), laminas.lineas().getFirst().cantidad());
+        BusinessRuleException todoPedido = assertThrows(BusinessRuleException.class,
+                () -> ordenService.solicitarMaterial(orden.id(), USUARIO));
+        assertTrue(todoPedido.getMessage().contains("Faltan por reservar: IT-PT1 · RESINA-IT en 1A013"),
+                todoPedido.getMessage());
+
+        // Llega la resina que falta: se reserva, se pide aparte (otro almacén) y la orden inicia
+        mover("RESINA-IT", r1, "3");
+        assertTrue(ordenService.reservarComponentes(orden.id(), USUARIO).componentesReservados());
+        OrdenProduccionDTO dosSolicitudes = ordenService.solicitarMaterial(orden.id(), USUARIO);
+        assertEquals(2, dosSolicitudes.solicitudes().size());
+        SolicitudMaterialDTO resina = dosSolicitudes.solicitudes().getFirst();
+        assertEquals("1A013", resina.bodegaOrigen().codigo());
+        assertEquals(new BigDecimal("5"), resina.lineas().getFirst().cantidad());
+        OrdenProduccionDTO iniciada = ordenService.iniciarProduccion(orden.id(), USUARIO);
+        assertEquals(EstadoOrdenProduccion.EN_PRODUCCION, iniciada.estado());
+        assertEquals(TipoHistorialOrden.INICIO_PRODUCCION, iniciada.historial().getFirst().tipo());
+        assertThrows(BusinessRuleException.class, () -> ordenService.iniciarProduccion(orden.id(), USUARIO));
+
         // La línea no se reporta por separado, ni otra orden la toma
         BusinessRuleException separada = assertThrows(BusinessRuleException.class, () -> pedidoService
                 .transicionarEstadoDetalle(l1, new CambioEstadoDetalleRequestDTO(estado("EN_ENSAMBLE"), 6, null), USUARIO));
@@ -186,8 +232,55 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
                         List.of(new VinculoLineaRequestDTO(l1, 1))))), USUARIO));
         assertTrue(tomada.getMessage().contains("ya la atiende la orden " + orden.numero()), tomada.getMessage());
 
-        // Entregas parciales: cada línea toma las piezas más avanzadas que quedan y va en la más atrasada
-        entregar(orden.id(), pt1.id(), "SOLICITADO", "EN_ENSAMBLE", 10, null);
+        // Sin el material en la fábrica, el primer proceso no entrega
+        BusinessRuleException sinMaterial = assertThrows(BusinessRuleException.class,
+                () -> entregar(orden.id(), pt1.id(), "SOLICITADO", "EN_ENSAMBLE", 1, null));
+        assertTrue(sinMaterial.getMessage().contains("LAM/IT en 1F001: requiere 2 y hay 0 reservadas"),
+                sinMaterial.getMessage());
+
+        // El almacén despacha completo: las láminas y su reserva pasan a la fábrica
+        long lineaLaminas = laminas.lineas().getFirst().id();
+        assertEquals(new BigDecimal("20"), solicitudService.obtener(laminas.id()).lineas().getFirst().saldos()
+                .getFirst().cantidad());
+        assertThrows(BusinessRuleException.class, () -> solicitudService.recibir(laminas.id(), USUARIO));
+        BusinessRuleException otroSlot = assertThrows(BusinessRuleException.class, () -> solicitudService.despachar(
+                laminas.id(), new DespachoSolicitudRequestDTO(List.of(
+                        new DespachoSolicitudRequestDTO.SlotLinea(lineaLaminas, r1))), USUARIO));
+        assertTrue(otroSlot.getMessage().contains("no es de 1A001"), otroSlot.getMessage());
+        SolicitudMaterialDTO despachada = solicitudService.despachar(laminas.id(), new DespachoSolicitudRequestDTO(
+                List.of(new DespachoSolicitudRequestDTO.SlotLinea(lineaLaminas, a1))), USUARIO);
+        assertEquals(EstadoSolicitudMaterial.DESPACHADA, despachada.estado());
+        assertEquals(new BigDecimal("20"), despachada.lineas().getFirst().cantidadDespachada());
+        assertEquals(BigDecimal.ZERO, saldo("LAM/IT", "A-01"));
+        assertEquals(new BigDecimal("20"), saldo("LAM/IT", "PRODUCCION"));
+        ComponenteOrdenDTO enFabrica = producto(ordenService.obtener(orden.id()), "IT-PT1").componentes().get(0);
+        assertEquals(new BigDecimal("20"), enFabrica.reservado());
+        assertEquals(new BigDecimal("20"), enFabrica.reservadoEnFabrica());
+        assertTrue(enFabrica.reservadoCompleto());
+        assertThrows(BusinessRuleException.class, () -> solicitudService.despachar(laminas.id(), null, USUARIO));
+        assertTrue(ordenService.obtener(orden.id()).movimientos().stream()
+                .anyMatch(m -> laminas.numero().equals(m.numeroSolicitudMaterial())
+                        && m.tipo() == TipoMovimientoInventario.TRASLADO));
+
+        // Sin la resina en la fábrica tampoco entrega; al despacharla sí. La fábrica confirma la recepción
+        BusinessRuleException sinResina = assertThrows(BusinessRuleException.class,
+                () -> entregar(orden.id(), pt1.id(), "SOLICITADO", "EN_ENSAMBLE", 1, null));
+        assertTrue(sinResina.getMessage().contains("RESINA-IT en 1F001"), sinResina.getMessage());
+        solicitudService.despachar(resina.id(), null, USUARIO);
+        assertEquals(EstadoSolicitudMaterial.RECIBIDA, solicitudService.recibir(laminas.id(), USUARIO).estado());
+        assertEquals(1, solicitudService.listar("", List.of(EstadoSolicitudMaterial.RECIBIDA), bodega("1A001"), null,
+                PageRequest.of(0, 10)).getTotalElements());
+        assertEquals(List.of(resina.numero()), solicitudService.listar(orden.numero(),
+                List.of(EstadoSolicitudMaterial.DESPACHADA), null, f1, PageRequest.of(0, 10)).getContent().stream()
+                .map(SolicitudMaterialDTO::numero).toList());
+
+        // Entregas parciales: cada línea toma las piezas más avanzadas que quedan y va en la más atrasada. Al salir
+        // del primer proceso las piezas consumen sus componentes en la fábrica
+        OrdenProduccionDTO consumida = entregar(orden.id(), pt1.id(), "SOLICITADO", "EN_ENSAMBLE", 10, null);
+        assertEquals(10, producto(consumida, "IT-PT1").piezasConsumidas());
+        assertEquals(BigDecimal.ZERO, saldo("LAM/IT", "PRODUCCION"));
+        assertEquals(BigDecimal.ZERO, saldo("RESINA-IT", "PRODUCCION"));
+        assertEquals(BigDecimal.ZERO, producto(consumida, "IT-PT1").componentes().get(0).reservado());
         OrdenProduccionDTO parcial = entregar(orden.id(), pt1.id(), "EN_ENSAMBLE", "RESINA", 7, null);
         assertEquals(Map.of("SOLICITADO", 0, "EN_ENSAMBLE", 3, "RESINA", 7, "CALIDAD", 0), piezas(producto(parcial, "IT-PT1")));
         assertEquals("RESINA", codigoEstadoLinea(l1));
@@ -204,32 +297,21 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
         assertThrows(BusinessRuleException.class, () -> entregar(orden.id(), pt1.id(), "CALIDAD", "RESINA", 2, null));
         entregar(orden.id(), pt1.id(), "CALIDAD", "RESINA", 2, "Burbujas en la resina");
 
-        // 5 piezas piden 2.5 kg de resina y hay 2: se rechaza sin mover nada
-        BusinessRuleException sinResina = assertThrows(BusinessRuleException.class,
-                () -> entregar(orden.id(), pt1.id(), "CALIDAD", "ALMACEN1", 5, null));
-        assertTrue(sinResina.getMessage().contains("RESINA-IT en 1A013: requiere 2.5 y hay 0 reservadas para la orden y 2 libres"),
-                sinResina.getMessage());
-        assertEquals(new BigDecimal("20"), saldo("LAM/IT", "A-01"));
-
-        mover("RESINA-IT", r1, "3");
         OrdenProduccionDTO recibida = entregar(orden.id(), pt1.id(), "CALIDAD", "ALMACEN1", 5, null);
         assertEquals(5, producto(recibida, "IT-PT1").cantidadRecibida());
         assertEquals(new BigDecimal("5"), saldo("IT-PT1", "PRODUCCION"));
-        assertEquals(new BigDecimal("10"), saldo("LAM/IT", "A-01"));
-        // Las láminas salieron de lo reservado: queda reservado lo de las 5 piezas en proceso
-        assertEquals(new BigDecimal("10"), producto(recibida, "IT-PT1").componentes().get(0).reservado());
         // Las 5 son para P1 (primera en asignarse); su pieza que falta está en Resina
         assertEquals(new BigDecimal("5"), reservaService.reservasPedido(p1).lineas().stream()
                 .filter(l -> l.detalleId().equals(l1)).findFirst().orElseThrow().reservada());
         assertEquals("RESINA", codigoEstadoLinea(l1));
 
-        // Baja de una pieza en Ensamble: sale de la orden y consume sus componentes
+        // Baja de una pieza en Ensamble: sale de la orden; sus componentes ya se consumieron en el primer proceso
         assertThrows(BusinessRuleException.class, () -> entregaService.darDeBaja(orden.id(),
                 new BajaProcesoRequestDTO(pt1.id(), estado("EN_ENSAMBLE"), 4, "Rota"), USUARIO));
         OrdenProduccionDTO baja = entregaService.darDeBaja(orden.id(),
                 new BajaProcesoRequestDTO(pt1.id(), estado("EN_ENSAMBLE"), 1, "Se partió el aro"), USUARIO);
         assertEquals(1, producto(baja, "IT-PT1").cantidadBaja());
-        assertEquals(new BigDecimal("8"), saldo("LAM/IT", "A-01"));
+        assertEquals(10, producto(baja, "IT-PT1").piezasConsumidas());
         assertEquals(TipoEntregaProceso.BAJA, baja.entregas().getFirst().tipo());
 
         // IT-PT2 no pasa por Resina; al llegar al almacén su línea queda comprometida y deja de seguir la orden
@@ -238,7 +320,7 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
         entregar(orden.id(), pt2.id(), "EN_ENSAMBLE", "CALIDAD", 4, null);
         OrdenProduccionDTO aros = entregar(orden.id(), pt2.id(), "CALIDAD", "ALMACEN1", 4, null);
         assertTrue(producto(aros, "IT-PT2").terminado());
-        assertEquals(EstadoOrdenProduccion.ABIERTA, aros.estado());
+        assertEquals(EstadoOrdenProduccion.EN_PRODUCCION, aros.estado());
         assertEquals("ALMACEN1", codigoEstadoLinea(l2));
         assertTrue(producto(aros, "IT-PT2").lineas().stream().noneMatch(LineaOrdenDTO::activa));
 
@@ -265,6 +347,9 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
 
     @Test
     void cantidadesProductosYAnulacion() {
+        mover("LAM/IT", a1, "16");
+        mover("RESINA-IT", r1, "4");
+        rutaCompleta(fabrica());
         long p1 = pedido("IT-P1");
         long l1 = linea(p1, 1, "IT-PT1", 5);
         OrdenProduccionDTO orden = ordenService.crear(new OrdenProduccionRequestDTO(null, null, List.of(
@@ -289,14 +374,48 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
         assertThrows(BusinessRuleException.class, () -> ordenService.agregarProducto(orden.id(),
                 new ProductoOrdenRequestDTO("IT-PT1", 2, null, null), USUARIO));
 
+        // Con las 8 piezas reservadas inicia; en producción no libera componentes ni crece sin que alcancen
+        assertEquals(EstadoOrdenProduccion.EN_PRODUCCION, ordenService.iniciarProduccion(orden.id(), USUARIO).estado());
+        BusinessRuleException liberar = assertThrows(BusinessRuleException.class,
+                () -> ordenService.liberarComponentes(orden.id(), USUARIO));
+        assertTrue(liberar.getMessage().contains("está en producción"), liberar.getMessage());
+        BusinessRuleException crecer = assertThrows(BusinessRuleException.class,
+                () -> ordenService.cambiarCantidad(orden.id(), pt1, new CantidadProductoRequestDTO(9), USUARIO));
+        assertTrue(crecer.getMessage().contains("no alcanzan los componentes: IT-PT1 · LAM/IT en 1A001: faltan 2"),
+                crecer.getMessage());
+        assertEquals(8, producto(ordenService.obtener(orden.id()), "IT-PT1").cantidad());
+        mover("LAM/IT", a1, "2");
+        mover("RESINA-IT", r1, "0.5");
+        assertEquals(9, producto(ordenService.cambiarCantidad(orden.id(), pt1, new CantidadProductoRequestDTO(9), USUARIO),
+                "IT-PT1").cantidad());
+        ordenService.cambiarCantidad(orden.id(), pt1, new CantidadProductoRequestDTO(8), USUARIO);
+        // Los semiterminados sin componentes no piden material
+        despacharTodo(ordenService.solicitarMaterial(orden.id(), USUARIO));
+
         // 4 piezas avanzan: la línea tiene una pieza aún en Solicitado y va ahí
         entregar(orden.id(), pt1, "SOLICITADO", "EN_ENSAMBLE", 4, null);
         assertEquals("SOLICITADO", codigoEstadoLinea(l1));
         entregar(orden.id(), pt1, "SOLICITADO", "EN_ENSAMBLE", 4, null);
         assertEquals("EN_ENSAMBLE", codigoEstadoLinea(l1));
+        assertEquals(BigDecimal.ZERO, saldo("LAM/IT", "PRODUCCION"));
+
+        // Las piezas devueltas al primer proceso no consumen otra vez (la fábrica ya no tiene material)
+        entregar(orden.id(), pt1, "EN_ENSAMBLE", "SOLICITADO", 2, "Rebaba");
+        assertEquals(8, producto(entregar(orden.id(), pt1, "SOLICITADO", "EN_ENSAMBLE", 2, null), "IT-PT1")
+                .piezasConsumidas());
+
+        // Una pieza más: reserva en el almacén y la pide; al anular la orden la solicitud pendiente se anula
+        ordenService.cambiarCantidad(orden.id(), pt1, new CantidadProductoRequestDTO(9), USUARIO);
+        OrdenProduccionDTO otraPieza = ordenService.solicitarMaterial(orden.id(), USUARIO);
+        assertEquals(List.of(new BigDecimal("0.5"), new BigDecimal("2")), otraPieza.solicitudes().stream()
+                .filter(s -> s.estado() == EstadoSolicitudMaterial.PENDIENTE)
+                .map(s -> s.lineas().getFirst().cantidad()).sorted().toList());
 
         OrdenProduccionDTO anulada = ordenService.anular(orden.id(), "Se cambió el diseño del producto", USUARIO);
         assertEquals(EstadoOrdenProduccion.ANULADA, anulada.estado());
+        assertTrue(anulada.solicitudes().stream().noneMatch(s -> s.estado() == EstadoSolicitudMaterial.PENDIENTE));
+        assertEquals(2, anulada.solicitudes().stream().filter(s -> s.estado() == EstadoSolicitudMaterial.ANULADA)
+                .count());
         assertThrows(BusinessRuleException.class, () -> entregar(orden.id(), pt1, "EN_ENSAMBLE", "RESINA", 1, null));
         pedidoService.transicionarEstadoDetalle(l1, new CambioEstadoDetalleRequestDTO(estado("RESINA"), 5, null), USUARIO);
         assertEquals("RESINA", codigoEstadoLinea(l1));
@@ -332,6 +451,13 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
         assertFalse(lamina(b).reservadoCompleto());
         assertFalse(lamina(b).alcanza());
         assertTrue(producto(b, "IT-PT1").componentes().get(1).reservadoCompleto(), "La resina sí alcanzó");
+
+        // Sin ruta no sabe a qué fábrica pedir ni puede iniciar
+        BusinessRuleException sinRuta = assertThrows(BusinessRuleException.class,
+                () -> ordenService.solicitarMaterial(a.id(), USUARIO));
+        assertTrue(sinRuta.getMessage().contains("Asigne la fábrica del primer paso en la ruta de producción de: "
+                + "IT-PT1 (sin ruta)"), sinRuta.getMessage());
+        assertThrows(BusinessRuleException.class, () -> ordenService.iniciarProduccion(a.id(), USUARIO));
 
         // Lo reservado por las órdenes no sale con un movimiento manual
         BusinessRuleException comprometidas = assertThrows(BusinessRuleException.class, () -> inventarioService.registrar(
@@ -371,6 +497,13 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
                 SELECT COUNT(*) FROM Reserva_Inventario r JOIN Orden_Produccion_Producto p
                   ON p.id = r.orden_produccion_producto_id WHERE p.orden_produccion_id = ?""", Integer.class, b.id()));
 
+        // El listado filtra por uno o varios estados (las abiertas son las programadas y las en producción)
+        assertEquals(2, ordenService.listar("", List.of(EstadoOrdenProduccion.PROGRAMADA,
+                EstadoOrdenProduccion.EN_PRODUCCION), null, PageRequest.of(0, 10)).getTotalElements());
+        assertEquals(List.of(b.numero()), ordenService.listar("", List.of(EstadoOrdenProduccion.ANULADA), null,
+                PageRequest.of(0, 10)).getContent().stream().map(OrdenProduccionResumenDTO::numero).toList());
+        assertEquals(3, ordenService.listar("", null, null, PageRequest.of(0, 10)).getTotalElements());
+
         // Ahora A sí alcanza: 14 - 2 de C = 12 libres
         assertEquals(1, ordenService.asignarReservasPendientes(USUARIO).componentesReservados());
         assertEquals(new BigDecimal("8"), lamina(ordenService.obtener(a.id())).reservado());
@@ -384,6 +517,27 @@ class OrdenProduccionIntegrationTest extends PruebaIntegracion {
     private static ComponenteOrdenDTO lamina(OrdenProduccionDTO orden) {
         return producto(orden, "IT-PT1").componentes().stream().filter(c -> c.codigo().equals("LAM/IT")).findFirst()
                 .orElseThrow();
+    }
+
+    /** La fábrica 1F001 hace todos los procesos. */
+    private int fabrica() {
+        int f1 = bodega("1F001");
+        fabricaService.asignarProcesos(f1, new ProcesosFabricaRequestDTO(
+                List.of(estado("SOLICITADO"), estado("EN_ENSAMBLE"), estado("RESINA"), estado("CALIDAD"))));
+        return f1;
+    }
+
+    /** IT-PT1 recorre todos los procesos en la fábrica. */
+    private void rutaCompleta(int fabrica) {
+        rutaService.asignar(rutaService.crear(new RutaProduccionRequestDTO("Completa", null,
+                List.of(paso("SOLICITADO", fabrica), paso("EN_ENSAMBLE", fabrica), paso("RESINA", fabrica),
+                        paso("CALIDAD", fabrica)), null)).id(), new AsignacionItemsRequestDTO(List.of("IT-PT1")));
+    }
+
+    private void despacharTodo(OrdenProduccionDTO orden) {
+        orden.solicitudes().stream()
+                .filter(s -> s.estado() == EstadoSolicitudMaterial.PENDIENTE)
+                .forEach(s -> solicitudService.despachar(s.id(), null, USUARIO));
     }
 
     private PasoRutaRequestDTO paso(String etapa, int fabrica) {

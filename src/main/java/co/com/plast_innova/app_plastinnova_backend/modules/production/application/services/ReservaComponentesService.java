@@ -34,12 +34,15 @@ import java.util.TreeSet;
 
 /**
  * Componentes reservados por las órdenes de producción. Cada producto de una orden abierta reserva, por componente
- * directo de su lista de materiales y en la bodega de donde la lista lo consume, lo que piden sus piezas en proceso.
- * Todo o nada: un componente queda reservado completo o no se reserva (lo que ya tenía no se pierde). Las órdenes
- * reservan por orden de llegada (creación); una orden puede liberar sus reservas para que las tome otra.
+ * directo de su lista de materiales y en la bodega de donde la lista lo consume (el almacén), lo que piden sus piezas
+ * que aún no los consumen. Todo o nada: un componente queda reservado completo o no se reserva (lo que ya tenía no se
+ * pierde). Las órdenes reservan por orden de llegada (creación); una orden programada puede liberar sus reservas para
+ * que las tome otra. Una orden pasa a producción solo con todos sus componentes reservados ({@link #faltantes}).
  *
- * <p>Las piezas que llegan al almacén o se dan de baja consumen primero lo reservado por su producto
- * ({@link EntregaProcesoService}); lo que ya no piden las piezas en proceso se libera ({@link #ajustar}).
+ * <p>Al despachar una solicitud de material, la reserva pasa del almacén a la fábrica del primer paso de la ruta
+ * ({@link #trasladar}): lo reservado de un componente es la suma de las dos. El primer proceso consume en la fábrica,
+ * primero lo reservado por su producto ({@link EntregaProcesoService}); lo que ya no se pide se libera
+ * ({@link #ajustar}), primero lo que sigue en el almacén.
  */
 @Service
 @RequiredArgsConstructor
@@ -51,13 +54,23 @@ public class ReservaComponentesService {
     private final BodegaRepository bodegaRepository;
     private final OrdenProduccionRepository ordenRepository;
     private final ListaMaterialesService listaMateriales;
-
-    /** Lo que un producto necesita de un componente en una bodega para sus piezas en proceso. */
-    public record Requerimiento(ComponenteDirectoDTO componente, Bodega bodega, BigDecimal cantidadPorUnidad,
-                                BigDecimal requerido) {}
+    private final RutaProduccionService rutas;
 
     /**
-     * Botón «Asignar pendientes»: recorre las órdenes abiertas de la más antigua a la más reciente y reserva cada
+     * Lo que un producto necesita de un componente para sus piezas que aún no lo consumen: se reserva en la bodega de la
+     * lista de materiales y se consume en la fábrica del primer paso (null si la ruta no la indica).
+     */
+    public record Requerimiento(ComponenteDirectoDTO componente, Bodega bodega, Bodega fabrica,
+                                BigDecimal cantidadPorUnidad, BigDecimal requerido) {
+
+        /** La fábrica es otra bodega: el componente se despacha a ella con una solicitud de material. */
+        public boolean seDespacha() {
+            return fabrica != null && !fabrica.getId().equals(bodega.getId());
+        }
+    }
+
+    /**
+     * Botón «Asignar pendientes»: recorre las órdenes programadas y en producción de la más antigua a la más reciente y reserva cada
      * componente que les falte, si alcanza lo libre.
      */
     @Transactional
@@ -106,19 +119,106 @@ public class ReservaComponentesService {
      */
     @Transactional
     public void ajustar(OrdenProduccionProducto producto) {
-        Map<String, BigDecimal> requeridos = new HashMap<>();
-        requerimientos(producto).forEach(r -> requeridos.put(clave(r.componente().itemId(), r.bodega().getId()),
-                r.requerido()));
-        for (ReservaInventario r : reservaRepository.findByOrdenProductoId(producto.getId())) {
-            BigDecimal requerido = requeridos.getOrDefault(clave(r.getItem().getId(), r.getBodega().getId()),
-                    BigDecimal.ZERO);
-            if (requerido.signum() <= 0) {
+        Map<String, ReservaInventario> reservas = reservasDe(producto);
+        // Lo que puede quedar reservado en cada bodega: primero lo que ya está en la fábrica, el resto en el almacén
+        Map<String, BigDecimal> permitido = new HashMap<>();
+        for (Requerimiento r : requerimientos(producto)) {
+            BigDecimal requerido = r.requerido();
+            if (r.seDespacha()) {
+                String enFabrica = clave(r.componente().itemId(), r.fabrica().getId());
+                BigDecimal queda = cantidad(reservas.get(enFabrica)).min(requerido);
+                permitido.merge(enFabrica, queda, BigDecimal::add);
+                requerido = requerido.subtract(queda);
+            }
+            permitido.merge(clave(r.componente().itemId(), r.bodega().getId()), requerido, BigDecimal::add);
+        }
+        for (Map.Entry<String, ReservaInventario> entrada : reservas.entrySet()) {
+            ReservaInventario r = entrada.getValue();
+            BigDecimal maximo = permitido.getOrDefault(entrada.getKey(), BigDecimal.ZERO);
+            if (maximo.signum() <= 0) {
                 reservaRepository.delete(r);
-            } else if (r.getCantidad().compareTo(requerido) > 0) {
-                r.setCantidad(requerido.setScale(Decimales.ESCALA));
+            } else if (r.getCantidad().compareTo(maximo) > 0) {
+                r.setCantidad(maximo.setScale(Decimales.ESCALA));
             }
         }
         reservaRepository.flush();
+    }
+
+    /**
+     * Despacho de una solicitud: la cantidad deja de estar reservada por el producto en el almacén y queda reservada en
+     * la fábrica. Retorna lo que pasó (no más de lo que tenía reservado en el almacén). Quien llama ya bloqueó el ítem
+     * y traslada las existencias.
+     */
+    public BigDecimal trasladar(OrdenProduccionProducto producto, Item item, Bodega almacen, Bodega fabrica,
+                                BigDecimal cantidad, String usuario) {
+        Map<String, ReservaInventario> reservas = reservasDe(producto);
+        BigDecimal pasa = descontar(reservas.get(clave(item.getId(), almacen.getId())), cantidad);
+        if (pasa.signum() > 0) {
+            ReservaInventario destino = Optional.ofNullable(reservas.get(clave(item.getId(), fabrica.getId())))
+                    .orElseGet(() -> {
+                        ReservaInventario nueva = new ReservaInventario();
+                        nueva.setOrdenProducto(producto);
+                        nueva.setItem(item);
+                        nueva.setBodega(fabrica);
+                        nueva.setCantidad(BigDecimal.ZERO);
+                        return nueva;
+                    });
+            destino.setCantidad(destino.getCantidad().add(pasa).setScale(Decimales.ESCALA));
+            destino.setUsuario(usuario);
+            destino.setFecha(FechaUtc.ahora());
+            reservaRepository.saveAndFlush(destino);
+        }
+        return pasa;
+    }
+
+    /**
+     * Productos de la orden que consumen componentes y no tienen fábrica en el primer paso de su ruta, como
+     * «ÍTEM (ruta R, paso P)» o «ÍTEM (sin ruta)». Vacío: todos saben dónde consumir.
+     */
+    public List<String> sinFabrica(OrdenProduccion orden) {
+        List<String> sinFabrica = new ArrayList<>();
+        for (OrdenProduccionProducto producto : orden.getProductos()) {
+            if (producto.terminado() || rutas.fabricaDeConsumo(producto).isPresent()
+                    || listaMateriales.componentesDirectos(producto.getItem().getCodigo()).stream()
+                    .noneMatch(c -> c.bodega() != null)) {
+                continue;
+            }
+            sinFabrica.add(producto.getItem().getCodigo() + (producto.getRuta() == null ? " (sin ruta)"
+                    : " (ruta " + producto.getRuta().getNombre() + ", paso "
+                    + producto.primeraEtapa().getEtapa().getNombre() + ")"));
+        }
+        return sinFabrica;
+    }
+
+    /**
+     * Componentes que la orden aún no tiene reservados completos, como «OP · componente en bodega: faltan N». Vacío:
+     * puede iniciar o seguir en producción.
+     */
+    public List<String> faltantes(OrdenProduccion orden) {
+        List<String> faltantes = new ArrayList<>();
+        for (OrdenProduccionProducto producto : orden.getProductos()) {
+            Map<String, ReservaInventario> reservas = reservasDe(producto);
+            for (Requerimiento r : requerimientos(producto)) {
+                BigDecimal falta = r.requerido().subtract(reservado(r, reservas));
+                if (falta.signum() > 0) {
+                    faltantes.add(producto.getItem().getCodigo() + " · " + r.componente().codigo() + " en "
+                            + r.bodega().getCodigo() + ": faltan " + Decimales.paraMostrar(falta));
+                }
+            }
+        }
+        return faltantes;
+    }
+
+    /** Lo que el producto tiene reservado del componente: en el almacén más lo que ya pasó a la fábrica. */
+    public static BigDecimal reservado(Requerimiento r, Map<String, ReservaInventario> reservas) {
+        BigDecimal enAlmacen = cantidad(reservas.get(clave(r.componente().itemId(), r.bodega().getId())));
+        return r.seDespacha() ? enAlmacen.add(enFabrica(r, reservas)) : enAlmacen;
+    }
+
+    /** Lo que el producto tiene reservado del componente en la fábrica (cero si no se despacha). */
+    public static BigDecimal enFabrica(Requerimiento r, Map<String, ReservaInventario> reservas) {
+        return r.seDespacha() ? cantidad(reservas.get(clave(r.componente().itemId(), r.fabrica().getId())))
+                : BigDecimal.ZERO;
     }
 
     /** Reservas del producto por ítem y bodega. */
@@ -150,11 +250,12 @@ public class ReservaComponentesService {
 
     /**
      * Componentes directos del producto que se consumen de una bodega, agrupados por ítem y bodega, con lo que piden
-     * sus piezas en proceso (cero si el producto terminó o la orden se cerró).
+     * sus piezas que aún no los consumen (cero si el producto terminó o la orden se cerró).
      */
     public List<Requerimiento> requerimientos(OrdenProduccionProducto producto) {
         boolean enCurso = producto.getOrden().estaAbierta() && !producto.terminado();
-        BigDecimal piezas = BigDecimal.valueOf(enCurso ? producto.enProceso() : 0);
+        BigDecimal piezas = BigDecimal.valueOf(enCurso ? producto.porConsumir() : 0);
+        Bodega fabrica = rutas.fabricaDeConsumo(producto).orElse(null);
         Map<String, Optional<Bodega>> bodegas = new HashMap<>();
         Map<String, Requerimiento> agrupados = new LinkedHashMap<>();
         for (ComponenteDirectoDTO c : listaMateriales.componentesDirectos(producto.getItem().getCodigo())) {
@@ -166,8 +267,9 @@ public class ReservaComponentesService {
                 continue;
             }
             agrupados.merge(clave(c.itemId(), bodega.get().getId()),
-                    new Requerimiento(c, bodega.get(), c.cantidadPorUnidad(), c.cantidadPorUnidad().multiply(piezas)),
-                    (a, b) -> new Requerimiento(a.componente(), a.bodega(),
+                    new Requerimiento(c, bodega.get(), fabrica, c.cantidadPorUnidad(),
+                            c.cantidadPorUnidad().multiply(piezas)),
+                    (a, b) -> new Requerimiento(a.componente(), a.bodega(), a.fabrica(),
                             a.cantidadPorUnidad().add(b.cantidadPorUnidad()), a.requerido().add(b.requerido())));
         }
         return List.copyOf(agrupados.values());
@@ -197,8 +299,7 @@ public class ReservaComponentesService {
             Map<String, ReservaInventario> actuales = reservasDe(producto);
             for (Requerimiento r : entrada.getValue()) {
                 ReservaInventario actual = actuales.get(clave(r.componente().itemId(), r.bodega().getId()));
-                BigDecimal reservada = actual == null ? BigDecimal.ZERO : actual.getCantidad();
-                BigDecimal falta = r.requerido().subtract(reservada);
+                BigDecimal falta = r.requerido().subtract(reservado(r, actuales));
                 if (falta.signum() <= 0) {
                     continue;
                 }
@@ -215,7 +316,7 @@ public class ReservaComponentesService {
                 reserva.setOrdenProducto(producto);
                 reserva.setItem(bloqueados.get(r.componente().itemId()));
                 reserva.setBodega(r.bodega());
-                reserva.setCantidad(r.requerido().setScale(Decimales.ESCALA));
+                reserva.setCantidad(cantidad(actual).add(falta).setScale(Decimales.ESCALA));
                 reserva.setUsuario(usuario);
                 reserva.setFecha(FechaUtc.ahora());
                 reservaRepository.saveAndFlush(reserva);
@@ -226,10 +327,15 @@ public class ReservaComponentesService {
     }
 
     private List<OrdenProduccion> abiertas() {
-        return ordenRepository.findByEstadoOrderByFechaCreacionAscIdAsc(EstadoOrdenProduccion.ABIERTA);
+        return ordenRepository.findByEstadoInOrderByFechaCreacionAscIdAsc(
+                List.of(EstadoOrdenProduccion.PROGRAMADA, EstadoOrdenProduccion.EN_PRODUCCION));
     }
 
     static String clave(Integer itemId, Integer bodegaId) {
         return itemId + "@" + bodegaId;
+    }
+
+    private static BigDecimal cantidad(ReservaInventario reserva) {
+        return reserva == null ? BigDecimal.ZERO : reserva.getCantidad();
     }
 }

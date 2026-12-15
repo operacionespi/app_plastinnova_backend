@@ -22,6 +22,10 @@ public record ProductoOrdenDTO(
         int porAsignar,
         /** Nombre de la ruta; null si recorre todos los procesos del catálogo. */
         String ruta,
+        /** Fábrica del primer paso, donde consume sus componentes; null si la ruta no la indica. */
+        String fabricaConsumo,
+        /** Piezas que ya consumieron sus componentes (salieron del primer proceso o se dieron de baja en él). */
+        int piezasConsumidas,
         String bodegaDestino,
         boolean terminado,
         /** Ya tiene entregas registradas (no se puede quitar de la orden). */

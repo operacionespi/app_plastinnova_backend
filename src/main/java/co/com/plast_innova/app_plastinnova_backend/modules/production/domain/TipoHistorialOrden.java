@@ -6,5 +6,7 @@ public enum TipoHistorialOrden {
     CAMBIO_ETAPA,
     /** Cambio de fecha u observaciones, de sus productos o de las líneas que atiende. */
     EDICION,
+    /** Pasó de programada a en producción. */
+    INICIO_PRODUCCION,
     ANULACION
 }

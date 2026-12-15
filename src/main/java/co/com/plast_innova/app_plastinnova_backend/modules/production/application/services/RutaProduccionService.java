@@ -10,6 +10,7 @@ import co.com.plast_innova.app_plastinnova_backend.modules.material.domain.TipoB
 import co.com.plast_innova.app_plastinnova_backend.modules.material.repositories.BodegaRepository;
 import co.com.plast_innova.app_plastinnova_backend.modules.material.repositories.ItemRepository;
 import co.com.plast_innova.app_plastinnova_backend.modules.order.application.mapper.PedidoMapper;
+import co.com.plast_innova.app_plastinnova_backend.modules.order.domain.TipoAlistamiento;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.AsignacionItemsRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.ItemRutaDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.PasoRutaDTO;
@@ -18,6 +19,7 @@ import co.com.plast_innova.app_plastinnova_backend.modules.production.applicatio
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.RutaProduccionDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.RutaProduccionRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.domain.ItemRuta;
+import co.com.plast_innova.app_plastinnova_backend.modules.production.domain.OrdenProduccionProducto;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.domain.RutaProduccion;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.domain.RutaProduccionEtapa;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.repositories.FabricaProcesoRepository;
@@ -38,6 +40,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -181,6 +184,28 @@ public class RutaProduccionService {
                         .toList()))
                 .filter(r -> !r.etapas().isEmpty())
                 .orElseGet(() -> new RutaResuelta(null, procesos));
+    }
+
+    /**
+     * Fábrica donde el producto consume sus componentes: la del paso de su ruta que es su primer proceso, o la
+     * internacional de ese paso si el producto es para pedidos internacionales (entra a la bodega de producto terminado
+     * internacional o atiende líneas internacionales). Vacío si no tiene ruta o el paso no tiene fábrica.
+     */
+    public Optional<Bodega> fabricaDeConsumo(OrdenProduccionProducto producto) {
+        RutaProduccion ruta = producto.getRuta();
+        if (ruta == null || producto.getEtapas().isEmpty()) {
+            return Optional.empty();
+        }
+        Integer primera = producto.primeraEtapa().getEtapa().getId();
+        boolean internacional = producto.getBodegaDestino().getCodigo().strip()
+                .equalsIgnoreCase(almacen.codigo(TipoAlistamiento.INTERNACIONAL))
+                || producto.getLineas().stream().anyMatch(l ->
+                        l.getPedidoDetalle().getTipoAlistamiento() == TipoAlistamiento.INTERNACIONAL);
+        return ruta.getEtapas().stream()
+                .filter(e -> e.getEtapa().getId().equals(primera))
+                .findFirst()
+                .map(e -> internacional && e.getFabricaInternacional() != null
+                        ? e.getFabricaInternacional() : e.getFabrica());
     }
 
     /** La etapa en que lo producido entra al inventario. */

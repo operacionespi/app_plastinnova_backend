@@ -145,7 +145,8 @@ class ApiSeguridadIntegrationTest extends PruebaIntegracion {
                 .andExpect(jsonPath("$.email").value(OPERADOR))
                 .andExpect(jsonPath("$.nombreCompleto").isNotEmpty())
                 .andExpect(jsonPath("$.roles", contains("OPERADOR")))
-                .andExpect(jsonPath("$.permisos", contains("detalle:cambiar-estado", "pedido:ver", "produccion:ver")));
+                .andExpect(jsonPath("$.permisos", contains("detalle:cambiar-estado", "pedido:ver", "produccion:ver",
+                        "solicitud:recibir")));
 
         // /auth/me y /auth/contrasena no son públicos como /auth/login
         mvc.perform(get("/api/v1/auth/me")).andExpect(status().isUnauthorized());
@@ -239,6 +240,12 @@ class ApiSeguridadIntegrationTest extends PruebaIntegracion {
                 .andExpect(status().isForbidden());
         mvc.perform(conToken(post("/api/v1/ordenes-produccion"), GERENTE)
                         .contentType(MediaType.APPLICATION_JSON).content("{\"productos\": [{\"itemCodigo\": \"X\", \"cantidad\": 1}]}"))
+                .andExpect(status().isForbidden());
+        mvc.perform(conToken(get("/api/v1/solicitudes-material"), GERENTE))
+                .andExpect(status().isOk());
+        mvc.perform(conToken(post("/api/v1/solicitudes-material/{id}/despacho", 1), GERENTE))
+                .andExpect(status().isForbidden());
+        mvc.perform(conToken(post("/api/v1/solicitudes-material/{id}/recepcion", 1), GERENTE))
                 .andExpect(status().isForbidden());
         // Puede consultar las entregas: responde 409 solo porque esta prueba no carga la bodega de producto terminado
         mvc.perform(conToken(get("/api/v1/pedidos/{id}/entregas", pedidoId), GERENTE))
@@ -368,6 +375,17 @@ class ApiSeguridadIntegrationTest extends PruebaIntegracion {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"productoId\": 1, \"etapaId\": 1, \"cantidad\": 1, \"motivo\": \"Rota\"}"))
                 .andExpect(status().isForbidden());
+        mvc.perform(conToken(post("/api/v1/ordenes-produccion/{id}/inicio", 1), OPERADOR))
+                .andExpect(status().isForbidden());
+        // Ve las solicitudes de material y confirma su recepción en la fábrica, pero no las pide ni las despacha
+        mvc.perform(conToken(get("/api/v1/solicitudes-material"), OPERADOR))
+                .andExpect(status().isOk());
+        mvc.perform(conToken(post("/api/v1/ordenes-produccion/{id}/solicitudes", 1), OPERADOR))
+                .andExpect(status().isForbidden());
+        mvc.perform(conToken(post("/api/v1/solicitudes-material/{id}/despacho", 1), OPERADOR))
+                .andExpect(status().isForbidden());
+        mvc.perform(conToken(post("/api/v1/solicitudes-material/{id}/recepcion", -1), OPERADOR))
+                .andExpect(status().isNotFound());
         mvc.perform(conToken(get("/api/v1/remisiones"), OPERADOR))
                 .andExpect(status().isForbidden());
 
