@@ -1,17 +1,17 @@
 package co.com.plast_innova.app_plastinnova_backend.modules.auth.application.dto;
 
-import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
-import jakarta.validation.constraints.Size;
 
 import java.util.List;
 
-/** El correo no cambia: es el identificador con el que el usuario ingresa. */
+/**
+ * El correo no cambia: es el identificador con el que el usuario ingresa. El nombre tampoco se edita aquí: es del
+ * empleado enlazado a la cuenta (dbo.Empleados, V23).
+ */
 public record UsuarioEdicionRequestDTO(
-        @NotBlank(message = "El nombre es obligatorio")
-        @Size(max = 150, message = "El nombre no puede pasar de 150 caracteres")
-        String nombreCompleto,
-
         @NotEmpty(message = "Asigne al menos un rol")
-        List<String> roles
+        List<String> roles,
+
+        /** Almacenes y fábricas que atiende (ids); vacío o ausente: ninguna asignada. */
+        List<Integer> bodegas
 ) {}

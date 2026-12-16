@@ -3,6 +3,7 @@ package co.com.plast_innova.app_plastinnova_backend.modules.inventory.domain;
 import co.com.plast_innova.app_plastinnova_backend.modules.material.domain.Bodega;
 import co.com.plast_innova.app_plastinnova_backend.modules.material.domain.Item;
 import co.com.plast_innova.app_plastinnova_backend.modules.order.domain.PedidoDetalle;
+import co.com.plast_innova.app_plastinnova_backend.modules.production.domain.OrdenProduccionProducto;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
@@ -11,7 +12,6 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
-import jakarta.persistence.OneToOne;
 import jakarta.persistence.Table;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -21,7 +21,11 @@ import lombok.Setter;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
-/** Producto terminado de una bodega comprometido para una línea de pedido (ver V15__reserva_inventario.sql). */
+/**
+ * Unidades de un ítem en una bodega comprometidas para una línea de pedido (producto terminado, puede ser parcial) o
+ * para un producto de una orden de producción (un componente, todo o nada). Exactamente una de las dos referencias va
+ * llena (ver V15__reserva_inventario.sql y V22__reservas_generalizadas.sql).
+ */
 @Entity
 @Table(name = "Reserva_Inventario")
 @Getter
@@ -35,9 +39,15 @@ public class ReservaInventario {
     @EqualsAndHashCode.Include
     private Long id;
 
-    @OneToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "pedido_detalle_id", nullable = false, unique = true)
+    /** Línea de pedido que reserva producto terminado; null si reserva una orden. */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "pedido_detalle_id")
     private PedidoDetalle pedidoDetalle;
+
+    /** Producto de la orden de producción que reserva un componente; null si reserva una línea. */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "orden_produccion_producto_id")
+    private OrdenProduccionProducto ordenProducto;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "item_id", nullable = false)

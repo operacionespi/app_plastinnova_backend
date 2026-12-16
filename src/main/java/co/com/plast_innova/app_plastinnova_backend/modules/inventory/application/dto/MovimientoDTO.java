@@ -31,6 +31,9 @@ public record MovimientoDTO(
         /** Entrada de lo producido o consumo de componentes de una orden de producción. */
         Long ordenProduccionId,
         String numeroOrdenProduccion,
+        /** Traslado del despacho de una solicitud de material, del almacén a la fábrica. */
+        Long solicitudMaterialId,
+        String numeroSolicitudMaterial,
         /** Entrega con remisión, o devolución al anularla. */
         Long remisionId,
         String numeroRemision
@@ -44,6 +47,8 @@ public record MovimientoDTO(
                 m.getPedidoDetalle() == null ? null : m.getPedidoDetalle().getPedido().getNumeroPedido(),
                 m.getOrdenProduccion() == null ? null : m.getOrdenProduccion().getId(),
                 m.getOrdenProduccion() == null ? null : m.getOrdenProduccion().getNumero(),
+                m.getSolicitudMaterial() == null ? null : m.getSolicitudMaterial().getId(),
+                m.getSolicitudMaterial() == null ? null : m.getSolicitudMaterial().getNumero(),
                 m.getRemision() == null ? null : m.getRemision().getId(),
                 m.getRemision() == null ? null : m.getRemision().getNumero());
     }

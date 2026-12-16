@@ -161,7 +161,34 @@ public class InventarioService {
         return pendiente.max(BigDecimal.ZERO);
     }
 
-    /** Existencia del ítem en la bodega menos lo comprometido por los pedidos (puede ser negativa tras un conteo). */
+    /**
+     * Traslada la cantidad de los slots de una bodega a un slot de otra: primero del preferido y luego de los de más
+     * saldo. Lo que se traslada debe estar libre en la bodega de origen (quien llama ya redujo la reserva que lo
+     * cubría). Retorna lo que faltó (quien llama decide si es un error).
+     */
+    public BigDecimal trasladarDeBodega(Item item, Bodega bodega, Slot destino, BigDecimal cantidad, Slot preferido,
+                                        ReferenciaMovimiento referencia, String motivo, String usuario) {
+        BigDecimal pendiente = cantidad;
+        List<Existencia> saldos = new ArrayList<>(existenciaRepository.bloquearEnBodega(item.getId(), bodega.getId()));
+        if (preferido != null) {
+            saldos.sort(Comparator.comparing(e -> !e.getSlot().getId().equals(preferido.getId())));
+        }
+        for (Existencia e : saldos) {
+            if (pendiente.signum() <= 0) {
+                break;
+            }
+            BigDecimal sale = pendiente.min(e.getCantidad());
+            if (sale.signum() <= 0) {
+                continue;
+            }
+            mover(TipoMovimientoInventario.TRASLADO, item, e.getSlot(), destino, sale, null, motivo,
+                    referencia.observaciones(), usuario, referencia);
+            pendiente = pendiente.subtract(sale);
+        }
+        return pendiente.max(BigDecimal.ZERO);
+    }
+
+    /** Existencia del ítem en la bodega menos lo comprometido por pedidos y órdenes (puede ser negativa tras un conteo). */
     public BigDecimal libre(Integer itemId, Integer bodegaId) {
         return existenciaRepository.totalEnBodega(itemId, bodegaId)
                 .subtract(reservaRepository.totalReservado(itemId, bodegaId, null));
@@ -222,11 +249,12 @@ public class InventarioService {
                 .pedidoDetalle(referencia == null ? null : referencia.detalle())
                 .ordenProduccion(referencia == null ? null : referencia.orden())
                 .remision(referencia == null ? null : referencia.remision())
+                .solicitudMaterial(referencia == null ? null : referencia.solicitud())
                 .build());
     }
 
     /**
-     * Nada deja la bodega por debajo de lo que los pedidos tienen comprometido: ni las salidas, ni los traslados a otra
+     * Nada deja la bodega por debajo de lo que los pedidos y las órdenes tienen comprometido: ni las salidas, ni los traslados a otra
      * bodega, ni los conteos con faltante (hay que liberar reservas antes de ajustar).
      */
     private static boolean sacaDeLaBodega(TipoMovimientoInventario tipo, Slot origen, Slot destino) {
@@ -246,7 +274,7 @@ public class InventarioService {
             return;
         }
         String comprometidas = "Hay " + Decimales.paraMostrar(reservado) + " de " + item.getCodigo()
-                + " comprometidas para pedidos en " + bodega.getCodigo();
+                + " comprometidas para pedidos u órdenes en " + bodega.getCodigo();
         if (tipo == TipoMovimientoInventario.AJUSTE || tipo == TipoMovimientoInventario.CARGA_INICIAL) {
             throw new BusinessRuleException(comprometidas + " y el conteo dejaría "
                     + Decimales.paraMostrar(existencia.subtract(cantidad)) + " en la bodega: libere reservas antes de ajustar.");

@@ -69,6 +69,13 @@ public class OrdenProduccionProducto {
     @Column(name = "cantidad_baja", nullable = false)
     private Integer cantidadBaja = 0;
 
+    /**
+     * Piezas que ya consumieron sus componentes: al salir del primer proceso hacia el siguiente o al darse de baja en
+     * él. Las devueltas al primer proceso no vuelven a consumir.
+     */
+    @Column(name = "piezas_consumidas", nullable = false)
+    private Integer piezasConsumidas = 0;
+
     @OneToMany(mappedBy = "producto", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("secuencia")
     private List<OrdenProduccionEtapa> etapas = new ArrayList<>();
@@ -85,6 +92,11 @@ public class OrdenProduccionProducto {
     /** Piezas que están en algún proceso. */
     public int enProceso() {
         return etapas.stream().mapToInt(OrdenProduccionEtapa::getCantidad).sum();
+    }
+
+    /** Piezas que aún deben consumir sus componentes. */
+    public int porConsumir() {
+        return Math.max(cantidad - piezasConsumidas, 0);
     }
 
     public boolean terminado() {

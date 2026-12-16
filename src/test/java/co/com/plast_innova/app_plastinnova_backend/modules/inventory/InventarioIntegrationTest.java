@@ -92,7 +92,8 @@ class InventarioIntegrationTest extends PruebaIntegracion {
 
     @AfterEach
     void limpiar() {
-        for (String tabla : List.of("Reserva_Inventario", "Movimiento_Inventario", "Pedido_Detalle", "Pedido", "Cliente",
+        for (String tabla : List.of("Reserva_Inventario", "Movimiento_Inventario", "Historial_Estado_Detalle",
+                "Historial_Estado_Pedido", "Pedido_Detalle", "Pedido", "Cliente",
                 "Producto", "Existencia", "Slot", "Lista_Material", "Item", "Bodega", "Carga_Lista_Materiales")) {
             jdbc.update("DELETE FROM " + tabla);
         }

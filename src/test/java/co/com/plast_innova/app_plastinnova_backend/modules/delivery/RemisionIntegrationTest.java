@@ -37,13 +37,14 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Remisiones contra SQL Server real: salida de 1A001, paso a Entregado y anulación. */
+/** Remisiones contra SQL Server real: salida de 1P004 (líneas nacionales), paso a Entregado y anulación. */
 @SpringBootTest
 class RemisionIntegrationTest extends PruebaIntegracion {
 
     private static final String BODEGAS = """
             f150_id,f150_descripcion,f150_descripcion_corta
-            1A001,Almacen PT,AlmacenPT
+            1A001,Almacen semiterminado,Almacen1
+            1P004,Despacho nacional,DespNal
             """;
     private static final String ITEMS = """
             f120_id,f120_referencia,f120_descripcion,f120_id_tipo_inv_serv,f120_id_unidad_inventario
@@ -71,8 +72,8 @@ class RemisionIntegrationTest extends PruebaIntegracion {
         limpiar();
         cargaListaService.cargar(BODEGAS.getBytes(StandardCharsets.UTF_8), ITEMS.getBytes(StandardCharsets.UTF_8),
                 LISTA.getBytes(StandardCharsets.UTF_8), USUARIO);
-        a1 = slotService.crear(new SlotRequestDTO(bodega("1A001"), "A-01", null, null)).id();
-        a2 = slotService.crear(new SlotRequestDTO(bodega("1A001"), "A-02", null, null)).id();
+        a1 = slotService.crear(new SlotRequestDTO(bodega("1P004"), "A-01", null, null)).id();
+        a2 = slotService.crear(new SlotRequestDTO(bodega("1P004"), "A-02", null, null)).id();
         jdbc.update("INSERT INTO Cliente (filemaker_id, razon_social) VALUES ('IT Cliente', 'IT Cliente')");
         jdbc.update("INSERT INTO Producto (filemaker_id, sku, nombre) VALUES ('IT-PT1', 'IT-PT1', 'IT-PT1')");
         jdbc.update("INSERT INTO Producto (filemaker_id, sku, nombre) VALUES ('IT-SIN', 'IT-SIN', 'Sin ítem')");
@@ -96,7 +97,7 @@ class RemisionIntegrationTest extends PruebaIntegracion {
         long l2 = linea(p1, 2, "IT-SIN", 2);
         jdbc.update("UPDATE Pedido_Detalle SET estado_actual_id = ?, cantidad_procesada = 6, avance_reportado = 1 WHERE id = ?",
                 estado("ALMACEN1"), l1);
-        reservaService.reservar(p1, l1, new BigDecimal("4"), USUARIO);
+        reservaService.reservar(p1, l1, new BigDecimal("4"), null, USUARIO);
         // Otro pedido compromete 3: solo quedan 3 libres
         long p2 = pedido("IT-P2");
         long otra = linea(p2, 1, "IT-PT1", 3);

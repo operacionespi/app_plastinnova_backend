@@ -6,8 +6,10 @@ import java.util.List;
 public record ReservasPedidoDTO(
         Long pedidoId,
         String numeroPedido,
-        /** Código de la bodega de producto terminado. */
-        String bodega,
+        /** Bodega de producto terminado por defecto de las líneas nacionales. */
+        String bodegaNacional,
+        /** Bodega de producto terminado por defecto de las líneas internacionales. */
+        String bodegaInternacional,
         EstadoCompromiso estado,
         List<ReservaLineaDTO> lineas
 ) {}

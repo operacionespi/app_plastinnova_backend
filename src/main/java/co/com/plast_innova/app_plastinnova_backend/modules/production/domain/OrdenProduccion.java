@@ -43,7 +43,7 @@ public class OrdenProduccion {
 
     @Enumerated(EnumType.STRING)
     @Column(name = "estado", nullable = false, length = 20)
-    private EstadoOrdenProduccion estado = EstadoOrdenProduccion.ABIERTA;
+    private EstadoOrdenProduccion estado = EstadoOrdenProduccion.PROGRAMADA;
 
     @Column(name = "fecha_requerida")
     private LocalDate fechaRequerida;
@@ -74,8 +74,13 @@ public class OrdenProduccion {
     @Column(name = "version", nullable = false)
     private Long version;
 
+    /** Programada o en producción: aún no termina ni se anula. */
     public boolean estaAbierta() {
-        return estado == EstadoOrdenProduccion.ABIERTA;
+        return estado == EstadoOrdenProduccion.PROGRAMADA || estado == EstadoOrdenProduccion.EN_PRODUCCION;
+    }
+
+    public boolean enProduccion() {
+        return estado == EstadoOrdenProduccion.EN_PRODUCCION;
     }
 
     /** Todos sus productos llegaron al almacén o se dieron de baja. */

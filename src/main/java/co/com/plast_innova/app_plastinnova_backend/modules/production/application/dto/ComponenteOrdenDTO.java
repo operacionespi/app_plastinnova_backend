@@ -13,9 +13,16 @@ public record ComponenteOrdenDTO(
         /** Bodega de donde se consume; null si la lista de materiales no la indica (no se consume). */
         String bodega,
         BigDecimal cantidadPorUnidad,
-        /** Para las piezas en proceso (o lo consumido por lo recibido y dado de baja, si el producto terminó). */
+        /** Para las piezas que aún no lo consumen (o lo que consumieron, si el producto terminó). */
         BigDecimal requerido,
-        /** Existencia en la bodega menos lo comprometido por pedidos. */
+        /** Existencia en la bodega menos lo comprometido por pedidos y órdenes. */
         BigDecimal libre,
-        boolean alcanza
+        /** Reservado por este producto de la orden: en el almacén más lo ya despachado a la fábrica. */
+        BigDecimal reservado,
+        /** De lo reservado, lo que ya está en la fábrica del primer paso (despachado con una solicitud). */
+        BigDecimal reservadoEnFabrica,
+        /** Lo reservado más lo libre cubre lo requerido. */
+        boolean alcanza,
+        /** Lo reservado cubre lo requerido (todo o nada). */
+        boolean reservadoCompleto
 ) {}

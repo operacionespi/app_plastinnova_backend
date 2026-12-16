@@ -1,6 +1,7 @@
 package co.com.plast_innova.app_plastinnova_backend.modules.production.infrastructure.controllers;
 
 import co.com.plast_innova.app_plastinnova_backend.modules.order.application.dto.JustificacionRequestDTO;
+import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.AsignacionReservasDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.BajaProcesoRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.CantidadProductoRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.application.dto.EdicionOrdenRequestDTO;
@@ -56,12 +57,13 @@ public class OrdenProduccionController {
     private final EntregaProcesoService entregaService;
 
     @Operation(summary = "Órdenes de producción",
-            description = "De la más reciente. El texto filtra por número, ítem o número de pedido atendido; la etapa, "
-                    + "por las órdenes con piezas en ese proceso.")
+            description = "De la más reciente. El texto filtra por número, ítem o número de pedido atendido; el estado "
+                    + "se puede repetir (p. ej. PROGRAMADA y EN_PRODUCCION para las abiertas); la etapa, por las "
+                    + "órdenes con piezas en ese proceso.")
     @GetMapping
     @PreAuthorize("hasAuthority('produccion:ver')")
     public PagedModel<OrdenProduccionResumenDTO> listar(@RequestParam(defaultValue = "") String texto,
-                                                        @RequestParam(required = false) EstadoOrdenProduccion estado,
+                                                        @RequestParam(required = false) List<EstadoOrdenProduccion> estado,
                                                         @RequestParam(required = false) Integer etapaId,
                                                         @RequestParam(defaultValue = "0") int pagina,
                                                         @RequestParam(defaultValue = "25") int tamano) {
@@ -84,8 +86,8 @@ public class OrdenProduccionController {
     }
 
     @Operation(summary = "Líneas pendientes para crear órdenes",
-            description = "Líneas de pedidos abiertos con piezas por producir (sin lo comprometido ni lo entregado) y "
-                    + "sin orden. Las que no se pueden incluir traen el motivo. El texto filtra por pedido, cliente o "
+            description = "Líneas de pedidos en estado Solicitado con piezas por producir (sin lo comprometido ni lo "
+                    + "entregado) y sin orden. Las que no se pueden incluir traen el motivo. El texto filtra por pedido, cliente o "
                     + "producto.")
     @GetMapping("/lineas-pendientes")
     @PreAuthorize("hasAuthority('produccion:gestionar')")
@@ -205,11 +207,58 @@ public class OrdenProduccionController {
     }
 
     @Operation(summary = "Anular la orden",
-            description = "Las líneas que atendía quedan en su etapa; lo que llegó al almacén sigue en el inventario.")
+            description = "Las líneas que atendía quedan en su etapa; lo que llegó al almacén sigue en el inventario y "
+                    + "los componentes reservados quedan libres.")
     @PostMapping("/{id}/anulacion")
     @PreAuthorize("hasAuthority('produccion:gestionar')")
     public OrdenProduccionDTO anular(@PathVariable Long id, @Valid @RequestBody JustificacionRequestDTO request,
                                      @Parameter(hidden = true) Principal principal) {
         return ordenService.anular(id, request.justificacion(), principal.getName());
+    }
+
+    @Operation(summary = "Solicitar material",
+            description = "Pide a los almacenes los componentes reservados que aún no ha pedido, para la fábrica del "
+                    + "primer paso de la ruta de cada producto: una solicitud por almacén y fábrica. Programada o en "
+                    + "producción.")
+    @PostMapping("/{id}/solicitudes")
+    @PreAuthorize("hasAuthority('produccion:gestionar')")
+    public OrdenProduccionDTO solicitarMaterial(@PathVariable Long id, @Parameter(hidden = true) Principal principal) {
+        return ordenService.solicitarMaterial(id, principal.getName());
+    }
+
+    @Operation(summary = "Iniciar producción",
+            description = "La orden programada pasa a producción si tiene todos sus componentes reservados y cada "
+                    + "producto que los consume tiene fábrica en el primer paso de su ruta; desde ahí admite entregas "
+                    + "entre procesos.")
+    @PostMapping("/{id}/inicio")
+    @PreAuthorize("hasAuthority('produccion:gestionar')")
+    public OrdenProduccionDTO iniciarProduccion(@PathVariable Long id, @Parameter(hidden = true) Principal principal) {
+        return ordenService.iniciarProduccion(id, principal.getName());
+    }
+
+    @Operation(summary = "Asignar componentes pendientes",
+            description = "Las órdenes programadas y en producción reservan, de la más antigua a la más reciente, cada componente que les "
+                    + "falte completo (todo o nada) si alcanza lo libre de su bodega.")
+    @PostMapping("/reservas/asignar-pendientes")
+    @PreAuthorize("hasAuthority('inventario:reservar')")
+    public AsignacionReservasDTO asignarReservasPendientes(@Parameter(hidden = true) Principal principal) {
+        return ordenService.asignarReservasPendientes(principal.getName());
+    }
+
+    @Operation(summary = "Reservar los componentes de la orden",
+            description = "Reserva ya lo que le falte y alcance, sin esperar el turno de la orden.")
+    @PostMapping("/{id}/reservas")
+    @PreAuthorize("hasAuthority('inventario:reservar')")
+    public OrdenProduccionDTO reservarComponentes(@PathVariable Long id, @Parameter(hidden = true) Principal principal) {
+        return ordenService.reservarComponentes(id, principal.getName());
+    }
+
+    @Operation(summary = "Liberar los componentes de la orden",
+            description = "Lo reservado por la orden programada queda libre para otras órdenes o pedidos. Una orden "
+                    + "en producción no libera sus componentes.")
+    @DeleteMapping("/{id}/reservas")
+    @PreAuthorize("hasAuthority('inventario:reservar')")
+    public OrdenProduccionDTO liberarComponentes(@PathVariable Long id, @Parameter(hidden = true) Principal principal) {
+        return ordenService.liberarComponentes(id, principal.getName());
     }
 }

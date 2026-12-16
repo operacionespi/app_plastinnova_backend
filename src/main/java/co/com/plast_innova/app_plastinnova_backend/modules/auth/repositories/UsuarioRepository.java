@@ -18,12 +18,18 @@ public interface UsuarioRepository extends JpaRepository<Usuario, Integer> {
 
     Optional<Usuario> findByEmailAndActivoTrue(String email);
 
+    /** Alcance en las solicitudes de material: roles y bodegas asignadas (V29). */
+    @Query("SELECT u FROM Usuario u LEFT JOIN FETCH u.roles LEFT JOIN FETCH u.bodegas WHERE u.email = :email AND u.activo = true")
+    Optional<Usuario> findByEmailConRolesYBodegas(@Param("email") String email);
+
     // ------------------------------------------------------------------ gestión de usuarios (administrador)
 
-    @Query("SELECT DISTINCT u FROM Usuario u LEFT JOIN FETCH u.roles ORDER BY u.nombreCompleto, u.id")
+    // Sin ORDER BY por nombre: es una fórmula (subconsulta a Empleados) y SQL Server no la admite junto a DISTINCT;
+    // el servicio ordena
+    @Query("SELECT DISTINCT u FROM Usuario u LEFT JOIN FETCH u.roles LEFT JOIN FETCH u.bodegas")
     List<Usuario> findAllConRoles();
 
-    @Query("SELECT u FROM Usuario u LEFT JOIN FETCH u.roles WHERE u.id = :id")
+    @Query("SELECT u FROM Usuario u LEFT JOIN FETCH u.roles LEFT JOIN FETCH u.bodegas WHERE u.id = :id")
     Optional<Usuario> findByIdConRoles(@Param("id") Integer id);
 
     boolean existsByEmailIgnoreCase(String email);

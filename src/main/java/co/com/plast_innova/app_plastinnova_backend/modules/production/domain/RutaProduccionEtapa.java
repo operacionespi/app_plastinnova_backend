@@ -1,6 +1,7 @@
 package co.com.plast_innova.app_plastinnova_backend.modules.production.domain;
 
 import co.com.plast_innova.app_plastinnova_backend.modules.catalog.domain.EstadoDetalle;
+import co.com.plast_innova.app_plastinnova_backend.modules.material.domain.Bodega;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
@@ -38,4 +39,14 @@ public class RutaProduccionEtapa {
 
     @Column(name = "secuencia", nullable = false)
     private Integer secuencia;
+
+    /** Fábrica que hace el paso (null en las rutas anteriores a V20, hasta que se editen). */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "fabrica_id")
+    private Bodega fabrica;
+
+    /** Fábrica que lo hace para los pedidos internacionales (null: la misma). */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "fabrica_internacional_id")
+    private Bodega fabricaInternacional;
 }

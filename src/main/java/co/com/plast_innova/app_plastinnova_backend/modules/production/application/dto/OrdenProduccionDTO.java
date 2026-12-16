@@ -13,6 +13,8 @@ public record OrdenProduccionDTO(
         Long id,
         String numero,
         EstadoOrdenProduccion estado,
+        /** Programada o en producción, con todos sus componentes reservados: puede iniciar producción. */
+        boolean componentesReservados,
         LocalDate fechaRequerida,
         String observaciones,
         String usuarioCreacion,
@@ -23,5 +25,7 @@ public record OrdenProduccionDTO(
         List<ProductoOrdenDTO> productos,
         List<EntregaProcesoDTO> entregas,
         List<HistorialOrdenDTO> historial,
-        List<MovimientoDTO> movimientos
+        List<MovimientoDTO> movimientos,
+        /** Lo que pidió a los almacenes, de lo más reciente. */
+        List<SolicitudMaterialDTO> solicitudes
 ) {}

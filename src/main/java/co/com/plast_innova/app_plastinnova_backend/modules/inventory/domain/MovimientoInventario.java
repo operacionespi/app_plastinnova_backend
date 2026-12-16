@@ -4,6 +4,7 @@ import co.com.plast_innova.app_plastinnova_backend.modules.delivery.domain.Remis
 import co.com.plast_innova.app_plastinnova_backend.modules.material.domain.Item;
 import co.com.plast_innova.app_plastinnova_backend.modules.order.domain.PedidoDetalle;
 import co.com.plast_innova.app_plastinnova_backend.modules.production.domain.OrdenProduccion;
+import co.com.plast_innova.app_plastinnova_backend.modules.production.domain.SolicitudMaterial;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -84,6 +85,11 @@ public class MovimientoInventario {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "orden_produccion_id")
     private OrdenProduccion ordenProduccion;
+
+    /** Solicitud de material cuyo despacho trasladó el componente del almacén a la fábrica. */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "solicitud_material_id")
+    private SolicitudMaterial solicitudMaterial;
 
     /** Remisión que entregó (salida) o cuya anulación devolvió (entrada) el producto. */
     @ManyToOne(fetch = FetchType.LAZY)

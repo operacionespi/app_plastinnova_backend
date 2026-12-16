@@ -6,6 +6,7 @@ import co.com.plast_innova.app_plastinnova_backend.modules.auth.application.dto.
 import co.com.plast_innova.app_plastinnova_backend.modules.auth.application.dto.UsuarioEdicionRequestDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.auth.application.dto.UsuarioResponseDTO;
 import co.com.plast_innova.app_plastinnova_backend.modules.auth.application.services.GestionUsuariosService;
+import co.com.plast_innova.app_plastinnova_backend.modules.inventory.application.dto.BodegaDTO;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -52,6 +53,14 @@ public class UsuarioController {
     @GetMapping("/roles")
     public List<RolResponseDTO> roles() {
         return gestionUsuarios.listarRoles();
+    }
+
+    @Operation(summary = "Bodegas que se pueden asignar",
+            description = "Almacenes y fábricas: con alguna asignada, el usuario solo ve y opera las solicitudes de "
+                    + "material que salen de ellas o llegan a ellas.")
+    @GetMapping("/bodegas")
+    public List<BodegaDTO> bodegas() {
+        return gestionUsuarios.listarBodegas();
     }
 
     @GetMapping("/{id}")
